@@ -1,68 +1,113 @@
 """Chooses the upgrades of a plan.
 
-Each (deployment, package) pair that has an open exposure gets its best target:
-a released newer version that closes at least one exposure, scored by the weight
-it removes minus the weight of exposures the target itself would open, both
-projected over HORIZON days (overdue x5 and exploited x10 are looked ahead; an
-unexploited advisory counts its likelihood towards being exploited). Pairs are
-taken best first until the slots run out, so fewer than `slots` upgrades are made
-only when no pair has a closing target left.
+Every (deployment, package) pair that has an open exposure and a closing release
+gets its best target: the newer release that removes the most weight, projected
+over HORIZON days (overdue x5 and exploited x10 are looked ahead; likelihood
+counts as the chance of exploit), minus the weight of exposures the target
+would open itself. Pairs are taken best first until the slots run out, so fewer
+than `slots` upgrades are made only when no pair has a closing target left.
+
+Pairs are examined in the order of a cheap upper bound of their score and the
+search stops once no remaining pair can beat the slots already chosen, so a plan
+costs little when `slots` is small.
 """
+import heapq
 from bisect import bisect_right
 
 from .model import fix_window, in_ranges
 
 HORIZON = 21
+MAX_FACTOR = 5 * HORIZON  # largest value of HORIZON + 4 * days_late
 
 
-def projected_loss(criticality, severity, exploited, likelihood, fix_by, day):
-    multiplier = 10000 if exploited else 1000 + 9 * likelihood
-    late = max(0, HORIZON - max(0, fix_by - day + 1))
-    return criticality * severity * multiplier * (HORIZON - late + 5 * late)
+def multiplier(advisory):
+    return 10000 if advisory["exploited_day"] is not None else 1000 + 9 * advisory["likelihood"]
 
 
-class _PackageTargets:
-    """Distinct exposure profiles of a package's versions, newest version first."""
+def lateness_factor(fix_by, day):
+    late = day + HORIZON - 1 - fix_by
+    return HORIZON + 4 * (0 if late < 0 else HORIZON if late > HORIZON else late)
+
+
+class PackageIndex:
+    """Release profiles of one package: which advisories hold for each version."""
 
     def __init__(self, state, package):
         self.versions = state.releases.get(package, [])
         advisories = [state.advisories[a] for a in state.advisories_by_package.get(package, ())]
-        self._suffix = [()] * (len(self.versions) + 1)
-        seen = {}
-        for index in range(len(self.versions) - 1, -1, -1):
-            version = self.versions[index]
-            profile = frozenset(a["advisory_id"] for a in advisories
-                                if in_ranges(version, a["ranges"]))
-            seen.setdefault(profile, version)  # first seen is the newest; dict keeps that order
-            self._suffix[index] = tuple(seen.items())
+        self.profiles = [frozenset(a["advisory_id"] for a in advisories if in_ranges(v, a["ranges"]))
+                         for v in self.versions]
+        self.options_cache = {}
 
-    def newer_than(self, version):
-        return self._suffix[bisect_right(self.versions, version)]
+    def profile_of(self, state, package, version):
+        index = bisect_right(self.versions, version) - 1
+        if index >= 0 and self.versions[index] == version:
+            return self.profiles[index]
+        return frozenset(a for a in state.advisories_by_package.get(package, ())
+                         if in_ranges(version, state.advisories[a]["ranges"]))
+
+    def options(self, state, package, version):
+        """(profile, [(target, closed ids, opened ids)]) newest target first, closing ones only."""
+        cached = self.options_cache.get(version)
+        if cached is None:
+            current = self.profile_of(state, package, version)
+            seen, found = set(), []
+            for index in range(len(self.versions) - 1, bisect_right(self.versions, version) - 1, -1):
+                profile = self.profiles[index]
+                if profile in seen:
+                    continue
+                seen.add(profile)
+                if current - profile:
+                    found.append((self.versions[index], tuple(sorted(current - profile)),
+                                  tuple(sorted(profile - current))))
+            cached = self.options_cache[version] = (current, found)
+        return cached
 
 
-def _targets_for(state, package):
-    """Cached per package until a release or advisory of that package is added."""
+def _package_index(state, package):
     stamp = (len(state.releases.get(package, ())), len(state.advisories_by_package.get(package, ())))
     cached = state.target_cache.get(package)
     if cached is None or cached[0] != stamp:
-        cached = state.target_cache[package] = (stamp, _PackageTargets(state, package))
+        cached = state.target_cache[package] = (stamp, PackageIndex(state, package))
     return cached[1]
 
 
-def _best_target(state, targets, current, open_values, criticality, day):
+def _bound(state, dep, package, version):
+    """Upper bound of the pair's best score; 0 when no release closes anything."""
+    key = (version, state.package_rev.get(package, 0), dep["criticality"])
+    entry = state.pair_cache.get((dep["deployment_id"], package))
+    if entry is None or entry[0] != key:
+        profile, found = _package_index(state, package).options(state, package, version)
+        total = 0
+        if found:
+            for adv_id in profile:
+                advisory = state.advisories[adv_id]
+                total += advisory["severity"] * multiplier(advisory)
+        entry = state.pair_cache[(dep["deployment_id"], package)] = (key, MAX_FACTOR * dep["criticality"] * total)
+    return entry[1]
+
+
+def _best(state, dep_id, dep, package, version, day, opened_cost):
+    profile, found = _package_index(state, package).options(state, package, version)
+    crit = dep["criticality"]
+    exposures = state.exposures[dep_id]
+    value = {}
+    for adv_id in profile:
+        advisory = state.advisories[adv_id]
+        value[adv_id] = (crit * advisory["severity"] * multiplier(advisory)
+                         * lateness_factor(exposures[adv_id][1], day))
     best = None
-    for profile, version in targets.newer_than(current):
-        closed = open_values.keys() - profile
-        if not closed:
-            continue
-        score = sum(open_values[a] for a in closed)
-        for adv_id in profile - open_values.keys():
-            advisory = state.advisories[adv_id]
-            score -= projected_loss(
-                criticality, advisory["severity"], advisory["exploited_day"] is not None,
-                advisory["likelihood"], day + fix_window(advisory["severity"]), day)
+    for target, closed, opened in found:
+        score = sum(value[a] for a in closed)
+        for adv_id in opened:
+            cost = opened_cost.get(adv_id)
+            if cost is None:
+                advisory = state.advisories[adv_id]
+                cost = opened_cost[adv_id] = (advisory["severity"] * multiplier(advisory) * lateness_factor(
+                    day + fix_window(advisory["severity"]), day))
+            score -= crit * cost
         if best is None or score > best[0]:
-            best = (score, version)
+            best = (score, target)
     return best
 
 
@@ -71,25 +116,25 @@ def plan_upgrades(state, day, slots):
     if slots == 0:
         return []
     weekday = day % 7
-    targets = {}
-    candidates = []
-    for dep_id, exposures in state.exposures.items():
+    pairs = []
+    for dep_id in state.exposures:
         dep = state.deployments[dep_id]
         if weekday not in dep["windows"]:
             continue
-        by_package = {}
-        for adv_id, (_, fix_by) in exposures.items():
-            advisory = state.advisories[adv_id]
-            value = projected_loss(dep["criticality"], advisory["severity"],
-                                   advisory["exploited_day"] is not None,
-                                   advisory["likelihood"], fix_by, day)
-            by_package.setdefault(advisory["package"], {})[adv_id] = value
-        for package, open_values in by_package.items():
-            if package not in targets:
-                targets[package] = _targets_for(state, package)
-            best = _best_target(state, targets[package], dep["packages"][package],
-                                open_values, dep["criticality"], day)
-            if best is not None:
-                candidates.append((-best[0], dep_id, package, best[1]))
-    candidates.sort(key=lambda c: c[:3])
-    return [(dep_id, package, version) for _, dep_id, package, version in candidates[:slots]]
+        for package, version in dep["packages"].items():
+            bound = _bound(state, dep, package, version)
+            if bound:
+                pairs.append((bound, dep_id, package))
+    pairs.sort(key=lambda p: -p[0])
+    chosen, kth, opened_cost = [], [], {}
+    for bound, dep_id, package in pairs:
+        if len(kth) == slots and bound < kth[0]:
+            break
+        dep = state.deployments[dep_id]
+        score, target = _best(state, dep_id, dep, package, dep["packages"][package], day, opened_cost)
+        chosen.append((-score, dep_id, package, target))
+        heapq.heappush(kth, score)
+        if len(kth) > slots:
+            heapq.heappop(kth)
+    chosen.sort(key=lambda c: c[:3])
+    return [(dep_id, package, target) for _, dep_id, package, target in chosen[:slots]]

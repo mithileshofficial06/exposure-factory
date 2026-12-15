@@ -106,7 +106,7 @@ def _exploited_apply(state, params, req):
     advisory = state.advisories[params["advisory_id"]]
     if advisory["exploited_day"] is not None:
         raise conflict("already_exploited", "advisory already flagged")
-    advisory["exploited_day"] = req["day"]
+    state.mark_exploited(advisory, req["day"])
     return 200, {"advisory": state.advisory_view(advisory)}
 
 

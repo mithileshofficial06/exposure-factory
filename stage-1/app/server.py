@@ -1,10 +1,18 @@
 """HTTP front end (standard library only)."""
 import json
 import os
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .journal import Journal
 from .service import Service
+
+
+MAX_BODY = 256 * 1024 * 1024
+
+
+def _bad_length():
+    return {"error": {"code": "validation_failed", "message": "Content-Length is malformed or too large"}}
 
 
 def make_handler(service):
@@ -12,10 +20,15 @@ def make_handler(service):
         protocol_version = "HTTP/1.1"
 
         def _serve(self):
-            length = int(self.headers.get("Content-Length") or 0)
-            raw = self.rfile.read(length) if length else b""
-            headers = {name.lower(): value.strip() for name, value in self.headers.items()}
-            status, payload = service.handle(self.command, self.path, headers, raw)
+            length_text = self.headers.get("Content-Length") or "0"
+            if not length_text.isascii() or not length_text.isdigit() or int(length_text) > MAX_BODY:
+                self.close_connection = True
+                status, payload, raw = 422, _bad_length(), b""
+            else:
+                length = int(length_text)
+                raw = self.rfile.read(length) if length else b""
+                headers = {name.lower(): value.strip() for name, value in self.headers.items()}
+                status, payload = service.handle(self.command, self.path, headers, raw)
             data = b"" if payload is None else json.dumps(payload, separators=(",", ":")).encode()
             self.send_response(status)
             if payload is not None:
@@ -39,6 +52,7 @@ class Server(ThreadingHTTPServer):
 
 def main():
     service = Service(Journal(os.environ.get("DATA_DIR", "/data")))
+    sys.setswitchinterval(0.001)  # many short requests: hand the interpreter over quickly
     port = int(os.environ.get("PORT", "8080"))
     Server(("0.0.0.0", port), make_handler(service)).serve_forever()
 

@@ -42,7 +42,6 @@ class Service:
             else:
                 route.apply(state, record["params"], req)
             state.day = max(state.day, req["day"])
-            state.touch()
         state.idempotency[(record["caller"], record["key"])] = (
             record["path"], record["body"], record["status"], record["response"])
 
@@ -52,10 +51,15 @@ class Service:
         url = urlsplit(target)
         path = unquote(url.path)
         try:
-            with self.lock:
-                return self._dispatch(method, path, url.query, headers, raw_body)
+            try:
+                with self.lock:
+                    return self._dispatch(method, path, url.query, headers, raw_body)
+            finally:  # outside the lock, so concurrent requests share one fsync
+                self.journal.sync()
         except ApiError as error:
             return error.status, error.body()
+        except Exception:  # never drop a connection: an unforeseen defect is a 500
+            return 500, {"error": {"code": "internal_error", "message": "unexpected failure"}}
 
     def _dispatch(self, method, path, query, headers, raw_body):
         if path == "/health" and method == "GET":
@@ -98,7 +102,6 @@ class Service:
         except ApiError as error:
             return error.status, error.body()
         state.day = max(state.day, req["day"])
-        state.touch()
         return status, response
 
     def _authenticate(self, headers):
@@ -114,11 +117,11 @@ class Service:
             return 200, snapshot.dump(self.state)
         if path == "/_test/reset" and method == "POST":
             body = _json_body(raw_body)
-            state = State.from_reset(body)
+            state = _guarded(State.from_reset, body)
             self.journal.restart_with({"t": "reset", "body": body})
         elif path == "/_test/import" and method == "POST":
             doc = _json_body(raw_body)
-            state = snapshot.load(doc)
+            state = _guarded(snapshot.load, doc)
             self.journal.restart_with({"t": "import", "doc": doc})
         else:
             raise ApiError(404, "not_found", "no such endpoint")
@@ -126,10 +129,20 @@ class Service:
         return 204, None
 
 
+def _guarded(build, document):
+    """Build a state from an untrusted document; any defect is a 422."""
+    try:
+        return build(document)
+    except ApiError:
+        raise
+    except Exception as exc:
+        raise invalid("document is not valid: %s" % exc) from exc
+
+
 def _json_body(raw):
     try:
         return json.loads(raw.decode("utf-8"))
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise invalid("body is not valid JSON") from exc
 
 

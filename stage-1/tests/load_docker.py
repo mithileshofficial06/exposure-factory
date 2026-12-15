@@ -79,6 +79,26 @@ mixed = [("GET", "/exposures?limit=500", "o", None, None)] * 100 + [("GET", "/su
 with cf.ThreadPoolExecutor(50) as pool:
     res = list(pool.map(lambda j: call(*j), mixed))
 mixed_times = [r[2] for r in res]
+mix = []
+for i in range(150):
+    kind = i % 5
+    if kind == 0:
+        mix.append(("POST", "/plans", "o", {"day": 20 + i // 5, "slots": 15}, "mp%d" % i))
+    elif kind == 1:
+        mix.append(("POST", "/deployments/d%03d/scans" % (i % 300), "s", {"day": 20 + i // 5, "packages": [
+            {"package": "p%02d" % ((i + k) % 100), "version": "1.%d.0" % (i % 5)} for k in range(30)]}, "ms%d" % i))
+    elif kind == 2:
+        mix.append(("GET", "/summary", "o", None, None))
+    elif kind == 3:
+        mix.append(("GET", "/exposures?limit=500", "o", None, None))
+    else:
+        mix.append(("POST", "/releases", "f", {"package": "p%02d" % (i % 100), "version": "9.%d.0" % i,
+                                                "day": 20 + i // 5}, "mr%d" % i))
+with cf.ThreadPoolExecutor(50) as pool:
+    res = list(pool.map(lambda j: call(*j), mix))
+mix_times = [r[2] for r in res]
+print("mixed 150 requests: statuses", sorted(set(r[0] for r in res)), "max %.3fs, over 0.5s: %d" % (
+    max(mix_times), sum(t > 0.5 for t in mix_times)))
 before = [call("GET", "/_test/export")[1]]
 print("writes slowest %.3fs  10 concurrent plans slowest %.3fs  reads slowest %.3fs" % (
     max(times), max(plan_times), max(mixed_times)))

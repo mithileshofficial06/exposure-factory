@@ -31,7 +31,6 @@ def caller_kind(caller):
 class State:
     def __init__(self):
         self.day = 0
-        self.revision = 0
         self.role_token = {}
         self.team_token = {}
         self.token_owner = {}
@@ -45,8 +44,12 @@ class State:
         self.exposures = {}
         self.plans = {}
         self.target_cache = {}
+        self.pair_cache = {}
+        self.package_rev = {}
         self.idempotency = {}
-        self._summary = None
+        self._summary_parts = {}
+        self.dep_rev = {}
+        self.exploit_rev = 0
 
     # ---- construction -------------------------------------------------
     @classmethod
@@ -69,7 +72,8 @@ class State:
         for item in body["deployments"]:
             schema.obj(item, ("deployment_id", "team_id", "criticality", "windows"))
             dep_id = schema.ident(item["deployment_id"], "deployment_id")
-            if dep_id in state.deployments or item["team_id"] not in state.team_token:
+            team_id = schema.ident(item["team_id"], "team_id")
+            if dep_id in state.deployments or team_id not in state.team_token:
                 raise invalid("duplicate deployment or unknown team")
             state.deployments[dep_id] = {
                 "deployment_id": dep_id, "team_id": item["team_id"],
@@ -88,8 +92,12 @@ class State:
         self.token_owner[token] = caller
         self.seen_tokens.add(token)
 
-    def touch(self):
-        self.revision += 1
+    @property
+    def initialised(self):
+        return bool(self.role_token)
+
+    def touch_deployment(self, dep_id):
+        self.dep_rev[dep_id] = self.dep_rev.get(dep_id, 0) + 1
 
     # ---- tokens -------------------------------------------------------
     def replace_token(self, caller, token):
@@ -100,8 +108,17 @@ class State:
         self._register(token, caller)
 
     # ---- releases and advisories --------------------------------------
+    def _bump(self, package):
+        self.package_rev[package] = self.package_rev.get(package, 0) + 1
+
+    def mark_exploited(self, advisory, day):
+        advisory["exploited_day"] = day
+        self.exploit_rev += 1
+        self._bump(advisory["package"])
+
     def add_release(self, package, version):
         insort(self.releases.setdefault(package, []), version)
+        self._bump(package)
 
     def is_released(self, package, version):
         return version in self.releases.get(package, ())
@@ -109,6 +126,7 @@ class State:
     def add_advisory(self, advisory):
         self.advisories[advisory["advisory_id"]] = advisory
         self.advisories_by_package.setdefault(advisory["package"], []).append(advisory["advisory_id"])
+        self._bump(advisory["package"])
 
     def open_for_advisory(self, advisory, day):
         for dep_id, dep in self.deployments.items():
@@ -116,12 +134,14 @@ class State:
             if version is not None and in_ranges(version, advisory["ranges"]):
                 self.exposures.setdefault(dep_id, {})[advisory["advisory_id"]] = (
                     day, day + fix_window(advisory["severity"]))
+                self.touch_deployment(dep_id)
 
     # ---- scans --------------------------------------------------------
     def apply_scan(self, dep_id, packages, day):
         dep = self.deployments[dep_id]
         dep["packages"] = packages
         dep["last_scan_day"] = day
+        self.touch_deployment(dep_id)
         old = self.exposures.get(dep_id, {})
         new = {}
         for package, version in packages.items():
@@ -169,16 +189,30 @@ class State:
         return value * 5 if day > fix_by else value
 
     def summary(self):
-        if self._summary is not None and self._summary[0] == self.revision:
-            return self._summary[1]
+        """Fleet totals as of the highest day, from per-deployment parts kept until they change."""
+        total = [0, 0, 0, 0]
+        for dep_id in self.exposures:
+            part = self._deployment_summary(dep_id)
+            for index in range(4):
+                total[index] += part[index]
+        return {"day": self.day, "open_exposures": total[0], "overdue": total[1],
+                "exploited_open": total[2], "risk": total[3]}
+
+    def _deployment_summary(self, dep_id):
+        key = (self.dep_rev.get(dep_id, 0), self.exploit_rev, self.deployments[dep_id]["criticality"])
+        cached = self._summary_parts.get(dep_id)
+        if cached is not None and cached[0] == key and self.day <= cached[1]:
+            return cached[2]
         count = overdue = exploited = risk = 0
-        for dep_id, exps in self.exposures.items():
-            for adv_id, (_, fix_by) in exps.items():
-                count += 1
-                overdue += self.day > fix_by
-                exploited += self.advisories[adv_id]["exploited_day"] is not None
-                risk += self.weight(dep_id, adv_id, self.day)
-        result = {"day": self.day, "open_exposures": count, "overdue": overdue,
-                  "exploited_open": exploited, "risk": risk}
-        self._summary = (self.revision, result)
-        return result
+        valid_until = float("inf")
+        for adv_id, (_, fix_by) in self.exposures[dep_id].items():
+            count += 1
+            if self.day > fix_by:
+                overdue += 1
+            else:
+                valid_until = min(valid_until, fix_by)
+            exploited += self.advisories[adv_id]["exploited_day"] is not None
+            risk += self.weight(dep_id, adv_id, self.day)
+        part = (count, overdue, exploited, risk)
+        self._summary_parts[dep_id] = (key, valid_until, part)
+        return part
