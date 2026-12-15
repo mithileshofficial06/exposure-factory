@@ -362,3 +362,27 @@ def test_dashboard_integers_are_exact(env, browser):
         until(lambda: tid(page, "summary-day").is_visible())
         until(lambda: tid(page, "summary-day").inner_text().strip() == str(big))
         ctx.close()
+
+
+@pytest.mark.parametrize("name,w,h", SIZES)
+def test_dashboard_filter_chosen_while_loading(fleet, browser, name, w, h):
+    """exposures-ecosystem: Choosing one shows the matching exposures (also when it is chosen while the first load is still pending)."""
+    ctx, page, _ = open_page(browser, fleet, w, h)
+    held = []
+    page.route(re.compile(r".*/(summary|exposures)(\?.*)?$"), lambda route: held.append(route))
+    sign_in(page)
+    until(lambda: len(held) > 0)
+    tid(page, "exposures-ecosystem").select_option(value="crane")
+    page.wait_for_timeout(300)
+    page.unroute(re.compile(r".*/(summary|exposures)(\?.*)?$"))
+    for r in list(held):
+        try:
+            r.continue_()
+        except Exception:
+            pass
+    until(lambda: tid(page, "summary-day").is_visible())
+    assert tid(page, "exposures-ecosystem").input_value() == "crane"
+    check_rows(page, "crane")
+    rows = tid(page, "exposures").locator("> *").evaluate_all("els => els.map(e => e.getAttribute('data-testid'))")
+    assert all(tid(page, r + "-package").inner_text().startswith("crane ") for r in rows if r and r.startswith("exposure-"))
+    ctx.close()
