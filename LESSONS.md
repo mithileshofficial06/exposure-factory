@@ -4,3 +4,4 @@
 - Stage 1: every endpoint must return 422, never drop the connection, on wrong-typed input (lists, objects) - fuzz all bodies, including /_test/reset and /_test/import.
 - Stage 1: export/import must reject altered documents (integrity check plus cross-section consistency), and export must work on a fresh container.
 - Exam and breaker runs share one machine: heavy checks go one seat at a time, or timing results are noise.
+- Stage 2: UI state must follow the selector when async loads finish (drop stale responses, re-request on change); buttons must be inert until a successful open; big integers in the browser must be read as text, not JS numbers; long values must wrap at 390 and 1280 px.
