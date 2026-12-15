@@ -76,4 +76,3 @@ if __name__ == "__main__":
     parser.add_argument("mode", choices=["flood", "reset-overlap"])
     options = parser.parse_args()
     raise SystemExit(0 if (flood() if options.mode == "flood" else reset_overlap()) else 1)
-
