@@ -85,6 +85,8 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(release(self.c, "libz", "3.0.0", 1)[0], 401)
         self.assertEqual(self.c.post("/releases", "f2", {"package": "libz", "version": "3.0.0", "day": 1})[0], 201)
         self.assertEqual(self.c.post("/tokens", "ops", {"team_id": "t1", "token": "x", "day": 1, "feed": True, "scanner": True})[0], 422)
+        self.assertEqual(self.c.post("/tokens", "ops", {"role": "scanner", "token": "s2", "day": 1})[0], 200)
+        self.assertEqual(self.c.post("/tokens", "ops", {"token": "s3", "day": 1})[0], 422)
         self.assertEqual(self.c.post("/tokens", "ops", {"team_id": "zz", "token": "y", "day": 1})[0], 404)
 
     def test_restart_keeps_everything(self):

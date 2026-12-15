@@ -33,7 +33,7 @@ def _advisory_exists(state, caller, params):
 
 # ---- tokens -------------------------------------------------------------
 def _tokens_validate(body):
-    schema.obj(body, ("team_id", "token", "day"), ("role", "feed", "scanner"))
+    schema.obj(body, ("token", "day"), ("team_id", "role", "feed", "scanner"))
     selectors = [key for key in ("role", "feed", "scanner") if key in body]
     if len(selectors) > 1:
         raise invalid("name at most one of role, feed, scanner")
@@ -47,12 +47,15 @@ def _tokens_validate(body):
             target = selectors[0]
         else:
             raise invalid("%s must be true" % selectors[0])
-    return {"day": schema.day(body["day"]), "team_id": schema.ident(body["team_id"], "team_id"),
+    team_id = schema.ident(body["team_id"], "team_id") if "team_id" in body else None
+    if team_id is None and target == "team":
+        raise invalid("a team token needs team_id")
+    return {"day": schema.day(body["day"]), "team_id": team_id,
             "token": schema.token(body["token"]), "target": target}
 
 
 def _tokens_apply(state, params, req):
-    if req["team_id"] not in state.team_token:
+    if req["team_id"] is not None and req["team_id"] not in state.team_token:
         raise not_found("unknown team")
     if req["token"] in state.seen_tokens:
         raise conflict("token_taken", "token is or was held")

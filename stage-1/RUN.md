@@ -10,7 +10,8 @@ directory across container restarts. Standard library only, so the image needs n
 Tests: `python -m unittest discover -s tests -t .`
 
 ## Choices where the job leaves room
-- `POST /tokens` body: `team_id`, `token`, `day`, plus at most one of `role` (`"team"`, `"feed"`,
+- `POST /tokens` body: `token`, `day`, `team_id` (required for a team token, optional for the feed or
+  scanner, where an unknown one is `404`; the answer's `team_id` is then `null` if absent), plus at most one of `role` (`"team"`, `"feed"`,
   `"scanner"`), `feed: true`, `scanner: true`. No selector replaces the team's token. Two selectors,
   a false selector, or any other field is `422`.
 - Plan selection: per (deployment, package) it picks the newer release that closes the most
