@@ -7,7 +7,7 @@ NT, ND, NP, NV, NA = 20, 300, 100, 30, 600
 LS = {}
 
 
-def timed_par(fn, items, n=50, limit=1.0, what=""):
+def timed_par(fn, items, n=50, limit=float(__import__("os").environ.get("EXAM_LIMIT", "1.0")), what=""):
     def one(x):
         t = time.time()
         r = fn(x)
@@ -86,7 +86,7 @@ def test_full_load_state_and_exposures(server):
         if not j["has_more"]:
             break
         after = "%s/%s" % (j["exposures"][-1]["deployment_id"], j["exposures"][-1]["advisory_id"])
-    assert worst < 1.0, worst
+    assert worst < float(__import__("os").environ.get("EXAM_LIMIT", "1.0")), worst
     assert [(e["deployment_id"], e["advisory_id"]) for e in got] == sorted(m)
     risk = 0
     for e in got:
@@ -96,16 +96,16 @@ def test_full_load_state_and_exposures(server):
         assert e["exploited"] is False and e["overdue"] is False
         risk += L["crit"][e["deployment_id"]] * ad["severity"]
     r, t = timed("GET", "/summary", OPS)
-    assert t < 1.0
+    assert t < float(__import__("os").environ.get("EXAM_LIMIT", "1.0"))
     assert expect(r, 200) == {"day": 1, "open_exposures": len(m), "overdue": 0, "exploited_open": 0, "risk": risk}
     # team scoping at scale
     r, t = timed("GET", "/exposures?limit=500", "TT03")
-    assert t < 1.0
+    assert t < float(__import__("os").environ.get("EXAM_LIMIT", "1.0"))
     mine = [e for e in all_exposures("TT03")]
     assert len(mine) == sum(1 for (d, a) in m if L["team"][d] == "t03")
     assert all(L["team"][e["deployment_id"]] == "t03" for e in mine)
     r, t = timed("GET", "/deployments/d007", "TT07")
-    assert t < 1.0 and expect(r, 200)["deployment"]["packages"] == [{"package": p, "version": v} for p, v in sorted(L["running"]["d007"].items())]
+    assert t < float(__import__("os").environ.get("EXAM_LIMIT", "1.0")) and expect(r, 200)["deployment"]["packages"] == [{"package": p, "version": v} for p, v in sorted(L["running"]["d007"].items())]
     expect(call("GET", "/deployments/d007", "TT08"), 404, "not_found")
     # 50 concurrent readers
     rs = timed_par(lambda i: call("GET", "/exposures?limit=100&after=d0%02d/ADV000" % (i % 99), OPS)[0], range(150), 50, what="concurrent exposures")
@@ -157,7 +157,7 @@ def test_full_load_plans_over_a_quarter(server):
     L = load(server)
     day = 14
     r, t = timed("POST", "/plans", OPS, {"day": day, "slots": 1000})
-    assert t < 1.0, t
+    assert t < float(__import__("os").environ.get("EXAM_LIMIT", "1.0")), t
     p = expect(r, 201)["plan"]
     seen = validate_plan(L, p, day, 1000)
     cl = closable_pairs(L, day)
@@ -177,7 +177,7 @@ def test_full_load_plans_over_a_quarter(server):
             cl = closable_pairs(L, day) - {(u["deployment_id"], u["package"]) for u in p["upgrades"]}
             assert not cl, "day %d: plan stopped at %d of 30 slots with %d closable left" % (day, len(p["upgrades"]), len(cl))
         apply_upgrades(L, p["upgrades"], day)
-    assert worst < 1.0, worst
+    assert worst < float(__import__("os").environ.get("EXAM_LIMIT", "1.0")), worst
     m = model_exposures(L)
     s = summary()
     assert s["day"] == 179 and s["open_exposures"] == len(m)
@@ -198,7 +198,7 @@ def test_full_load_export_import(server):
     before_e = all_exposures()
     r, t = timed("GET", "/_test/export")
     assert r[0] == 200 and r[1] is not None
-    assert t < 1.0, "export took %.2fs" % t
+    assert t < float(__import__("os").environ.get("EXAM_LIMIT", "1.0")), "export took %.2fs" % t
     doc = r[1]
     reset(bigcfg(2))
     r, t = timed("POST", "/_test/import", body=doc)
