@@ -8,11 +8,22 @@ AUTO = object()
 NORMALIZE = True   # stage-1 regression tests ignore '"ecosystem": "plain"' (stage 2 adds it to every record)
 
 
+STRIP3 = True      # stage-1/2 regression tests ignore stage-3 additions: "via" on exposures and an empty "requires"
+
+
 def _strip_plain(x):
     if isinstance(x, dict):
         return {k: _strip_plain(v) for k, v in x.items() if not (k == "ecosystem" and v == "plain")}
     if isinstance(x, list):
         return [_strip_plain(v) for v in x]
+    return x
+
+
+def _strip3(x):
+    if isinstance(x, dict):
+        return {k: _strip3(v) for k, v in x.items() if k != "via" and not (k == "requires" and v == [])}
+    if isinstance(x, list):
+        return [_strip3(v) for v in x]
     return x
 
 
@@ -54,8 +65,11 @@ def call(method, path, tok=None, body=None, key=AUTO, raw=None, headers=None):
         j = r.json()
     except Exception:
         j = None
-    if NORMALIZE and not path.startswith("/_test") and j is not None:
-        j = _strip_plain(j)
+    if not path.startswith("/_test") and j is not None:
+        if NORMALIZE:
+            j = _strip_plain(j)
+        if STRIP3:
+            j = _strip3(j)
     call.last_elapsed = r.elapsed.total_seconds()
     return r.status_code, j
 
