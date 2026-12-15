@@ -8,7 +8,7 @@ the pre-reset export case.
 docker build --network none --pull=false -t exposure-breaker-s1:1e686ba stage-1
 docker run -d --name exposure-breaker-s1 --network none --cpus 2 --memory 3g exposure-breaker-s1:1e686ba
 Get-Content breaker/probe_stage1.py | docker exec -i exposure-breaker-s1 python - light
-Get-Content breaker/probe_stage1.py | docker exec -i exposure-breaker-s1 python - mixed
+Get-Content breaker/probe_stage1.py | docker run --rm -i --network container:exposure-breaker-s1 exposure-breaker-s1:1e686ba python -u - mixed
 Get-Content breaker/probe_stage1.py | docker exec -i exposure-breaker-s1 python - checkpoint
 docker kill -s KILL exposure-breaker-s1
 docker start exposure-breaker-s1
@@ -32,7 +32,7 @@ python breaker/probe_stage1.py quarter --kit <kit-test-directory> --product stag
 ```
 
 The mutation runner takes the product folder and a checkout of exam commit
-`dc74fd6`. It writes each mutation into a separate disposable copy and runs the
+`26d9fb2`. It writes each mutation into a separate disposable copy and runs the
 sealed exam against that copy until the first failure.
 
 ```powershell

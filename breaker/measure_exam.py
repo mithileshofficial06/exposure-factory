@@ -32,7 +32,7 @@ def run(product, exam):
                 cwd=exam, env=environment, text=True, capture_output=True,
             )
             output = result.stdout + result.stderr
-            if result.returncode == 1 and "FAILED exam/" in output:
+            if result.returncode == 1 and "FAILED exam/" in output.replace(os.sep, "/"):
                 caught += 1
             elif result.returncode != 0:
                 raise RuntimeError(f"Exam infrastructure failure while testing {name}:\n{output}")
