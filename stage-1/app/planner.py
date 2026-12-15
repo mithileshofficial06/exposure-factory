@@ -2,8 +2,7 @@
 
 Every (deployment, package) pair that has an open exposure and a closing release
 gets its best target: the newer release that removes the most weight, projected
-over HORIZON days (overdue x5 and exploited x10 are looked ahead; likelihood
-counts as the chance of exploit), minus the weight of exposures the target
+over HORIZON days (overdue x5 and exploited x10 are looked ahead), minus the weight of exposures the target
 would open itself. Pairs are taken best first until the slots run out, so fewer
 than `slots` upgrades are made only when no pair has a closing target left.
 
@@ -21,7 +20,7 @@ MAX_FACTOR = 5 * HORIZON  # largest value of HORIZON + 4 * days_late
 
 
 def multiplier(advisory):
-    return 10000 if advisory["exploited_day"] is not None else 1000 + 9 * advisory["likelihood"]
+    return 10 if advisory["exploited_day"] is not None else 1
 
 
 def lateness_factor(fix_by, day):
