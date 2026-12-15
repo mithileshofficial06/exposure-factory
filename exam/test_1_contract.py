@@ -60,7 +60,7 @@ def test_reset_clears_everything(env):
     assert d["packages"] == [] and d["last_scan_day"] is None
     expect(plan(7, 5), 201)
     assert all_exposures() == []
-    expect(release("x", "1.0.0", 0, tok=FEED), 201)  # configured feed token works again
+    expect(release("x", "1.0.0", 7, tok=FEED), 201)  # configured feed token works again
 
 
 def test_error_shape_and_unknown_fields(env):
