@@ -502,3 +502,14 @@ def test_random_walk_against_model(env):
                 expect(scan(d, sorted(running[d].items()), day), 200)
         refresh()
         verify("step %d" % step)
+
+
+def test_plan_closes_zero_weight_exposure(env):
+    """A plan makes fewer than slots upgrades only when no further upgrade allowed by 3 would close an open exposure (a severity-0 exposure still counts)."""
+    expect(release("lib", "1.0.0", 0), 201)
+    expect(release("lib", "2.0.0", 0), 201)
+    expect(advisory("Z", "lib", [rng(None, "2.0.0")], 0, 0, 0), 201)
+    expect(scan("d3", [("lib", "1.0.0")], 0), 200)
+    assert len(all_exposures()) == 1
+    j = expect(plan(1, 1), 201)["plan"]
+    assert j["upgrades"] == [{"deployment_id": "d3", "package": "lib", "version": "2.0.0"}]
