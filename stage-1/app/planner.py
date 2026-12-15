@@ -73,17 +73,17 @@ def _package_index(state, package):
 
 
 def _bound(state, dep, package, version):
-    """Upper bound of the pair's best score; 0 when no release closes anything."""
+    """Upper bound of the pair's best score (possibly 0); None when no release closes anything."""
     key = (version, state.package_rev.get(package, 0), dep["criticality"])
     entry = state.pair_cache.get((dep["deployment_id"], package))
     if entry is None or entry[0] != key:
         profile, found = _package_index(state, package).options(state, package, version)
         total = 0
-        if found:
-            for adv_id in profile:
-                advisory = state.advisories[adv_id]
-                total += advisory["severity"] * multiplier(advisory)
-        entry = state.pair_cache[(dep["deployment_id"], package)] = (key, MAX_FACTOR * dep["criticality"] * total)
+        for adv_id in profile:
+            advisory = state.advisories[adv_id]
+            total += advisory["severity"] * multiplier(advisory)
+        bound = MAX_FACTOR * dep["criticality"] * total if found else None
+        entry = state.pair_cache[(dep["deployment_id"], package)] = (key, bound)
     return entry[1]
 
 
@@ -123,7 +123,7 @@ def plan_upgrades(state, day, slots):
             continue
         for package, version in dep["packages"].items():
             bound = _bound(state, dep, package, version)
-            if bound:
+            if bound is not None:
                 pairs.append((bound, dep_id, package))
     pairs.sort(key=lambda p: -p[0])
     chosen, kth, opened_cost = [], [], {}

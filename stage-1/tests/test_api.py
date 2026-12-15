@@ -122,6 +122,35 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.c.call("GET", "/exposures?deployment_id=d2", "tt1")[0], 404)
 
 
+class ZeroValueTest(unittest.TestCase):
+    def test_zero_severity_upgrade_still_fills_a_slot(self):
+        c = Client()
+        c.reset()
+        release(c, "lib", "1.0.0")
+        release(c, "lib", "2.0.0")
+        advisory(c, "A0", "lib", [{"introduced": None, "fixed": "2.0.0"}], severity=0)
+        scan(c, "d1", [("lib", "1.0.0")], 0)
+        status, body = c.post("/plans", "ops", {"day": 0, "slots": 1})
+        self.assertEqual(body["plan"]["upgrades"],
+                         [{"deployment_id": "d1", "package": "lib", "version": "2.0.0"}])
+
+    def test_zero_value_ranks_after_valuable_ones(self):
+        c = Client()
+        c.reset({**RESET, "deployments": RESET["deployments"] + [
+            {"deployment_id": "d3", "team_id": "t1", "criticality": 1, "windows": [0]}]})
+        for p in ("a", "b"):
+            release(c, p, "1.0.0")
+            release(c, p, "2.0.0")
+        advisory(c, "Z", "a", [{"introduced": None, "fixed": "2.0.0"}], severity=0)
+        advisory(c, "V", "b", [{"introduced": None, "fixed": "2.0.0"}], severity=50)
+        scan(c, "d1", [("a", "1.0.0")], 0)
+        scan(c, "d3", [("b", "1.0.0")], 0)
+        _, one = c.post("/plans", "ops", {"day": 0, "slots": 1})
+        self.assertEqual(one["plan"]["upgrades"][0]["package"], "b")
+        _, two = c.post("/plans", "ops", {"day": 7, "slots": 5})
+        self.assertEqual(len(two["plan"]["upgrades"]), 2)
+
+
 class PlanRulesTest(unittest.TestCase):
     """Random fleets: rules 3 and 4 of the job hold for every plan."""
 
@@ -139,7 +168,7 @@ class PlanRulesTest(unittest.TestCase):
             for i in range(10):
                 low, high = sorted(rng.sample(["1.0.0", "1.1.0", "1.2.0", "2.0.0", "2.1.0", "3.0.0"], 2))
                 advisory(c, "A%d" % i, rng.choice(pkgs), [{"introduced": rng.choice([None, low]),
-                         "fixed": rng.choice([None, high])}], rng.randint(0, 100), 0, rng.randint(0, 1000))
+                         "fixed": rng.choice([None, high])}], rng.choice([0, 0, rng.randint(0, 100)]), 0, rng.randint(0, 1000))
             for d in range(8):
                 chosen = rng.sample(pkgs, 3)
                 scan(c, "d%d" % d, [(p, "%d.%d.%d" % rng.choice(c.service.state.releases[p]))

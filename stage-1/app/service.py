@@ -1,9 +1,9 @@
 """Request pipeline: token, role, path ids, body, repeated key, stale day, state."""
 import json
-import threading
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import routes, snapshot
+from .fairlock import FairLock
 from .errors import ApiError, conflict, invalid
 from .model import State, caller_kind
 from .planner import plan_upgrades
@@ -13,7 +13,7 @@ class Service:
     def __init__(self, journal, planner=plan_upgrades):
         self.journal = journal
         self.planner = planner
-        self.lock = threading.Lock()
+        self.lock = FairLock()
         self.state = self._adopt(State())
         for record in journal.read():
             self._replay(record)
@@ -54,8 +54,8 @@ class Service:
             try:
                 with self.lock:
                     return self._dispatch(method, path, url.query, headers, raw_body)
-            finally:  # outside the lock, so concurrent requests share one fsync
-                self.journal.sync()
+            finally:  # outside the lock; the journal thread syncs batches
+                self.journal.wait_durable()
         except ApiError as error:
             return error.status, error.body()
         except Exception:  # never drop a connection: an unforeseen defect is a 500
