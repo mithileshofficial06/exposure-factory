@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exposure ledger</title>
+<style>
+@font-face { font-family: "Plex Mono"; font-weight: 400; src: url("/dashboard/IBMPlexMono-Regular.ttf") format("truetype"); }
+@font-face { font-family: "Plex Mono"; font-weight: 600; src: url("/dashboard/IBMPlexMono-SemiBold.ttf") format("truetype"); }
+:root { --paper: #f4f0e6; --ink: #1d1b16; --rule: #1d1b16; --faint: #6b665a; --signal: #b3341a; --wash: #e8e2d2; }
+* { box-sizing: border-box; border-radius: 0; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 400 15px/1.45 "Plex Mono", monospace; }
+main { max-width: 64rem; margin: 0 auto; padding: 1.25rem 1rem 3rem; }
+h1 { margin: 0; font-size: 1rem; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; }
+header { border-bottom: 3px double var(--rule); padding-bottom: .6rem; margin-bottom: 1rem; }
+header p { margin: .25rem 0 0; color: var(--faint); font-size: .85rem; }
+.controls { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; margin-bottom: 1rem; }
+label { display: block; font-size: .75rem; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); margin-bottom: .2rem; }
+input, select, button { font: inherit; color: var(--ink); background: #fffdf7; border: 1.5px solid var(--ink); padding: .45rem .6rem; min-height: 2.5rem; }
+input { width: 18rem; max-width: 100%; }
+button { background: var(--ink); color: var(--paper); font-weight: 600; cursor: pointer; letter-spacing: .04em; }
+button.quiet { background: #fffdf7; color: var(--ink); }
+button:disabled { opacity: .55; cursor: wait; }
+:focus-visible { outline: 3px solid var(--signal); outline-offset: 2px; }
+.notice { border: 1.5px solid var(--ink); border-left-width: 8px; padding: .6rem .8rem; margin-bottom: 1rem; background: var(--wash); }
+.notice.error { border-color: var(--signal); }
+.notice strong { text-transform: uppercase; letter-spacing: .06em; }
+.summary { display: grid; grid-template-columns: repeat(5, 1fr); border-top: 1.5px solid var(--ink); border-bottom: 1.5px solid var(--ink); margin-bottom: 1.25rem; }
+.summary div { padding: .5rem .6rem; border-right: 1px solid var(--ink); }
+.summary div:last-child { border-right: 0; }
+.summary dt { font-size: .7rem; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+.summary dd { margin: 0; font-size: 1.35rem; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+.ledger-head, .row { display: grid; grid-template-columns: 1.6fr 1.3fr 1fr 5rem 7rem; gap: .5rem; padding: .5rem .4rem; align-items: baseline; }
+.ledger-head { font-size: .7rem; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); border-bottom: 1.5px solid var(--ink); }
+.row { border-bottom: 1px solid #bdb6a3; }
+.row .who { overflow-wrap: anywhere; }
+.row .who small { display: block; color: var(--faint); font-size: .78rem; overflow-wrap: anywhere; }
+.row .due { text-align: right; font-variant-numeric: tabular-nums; }
+.row .state { font-weight: 600; letter-spacing: .06em; font-size: .85rem; }
+.row .state[data-state="exploited"] { color: var(--signal); border: 1.5px solid var(--signal); padding: 0 .35rem; justify-self: start; }
+.row .state[data-state="overdue"] { text-decoration: underline double; text-underline-offset: 3px; }
+.empty, .more { color: var(--faint); padding: .8rem .4rem; }
+[hidden] { display: none !important; }
+@media (max-width: 40rem) {
+  .summary { grid-template-columns: repeat(2, 1fr); }
+  .summary div { border-bottom: 1px solid var(--ink); }
+  .ledger-head { display: none; }
+  .row { grid-template-columns: 1fr 1fr; }
+  .row .who { grid-column: 1 / -1; font-weight: 600; }
+  .summary div:last-child { grid-column: 1 / -1; border-bottom: 0; }
+  .row .due { text-align: left; }
+  .row .due::before { content: "fix by "; color: var(--faint); font-size: .78rem; }
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Exposure ledger</h1>
+    <p>What runs, what is exposed, what is due.</p>
+  </header>
+
+  <form class="controls" id="controls" autocomplete="off">
+    <div>
+      <label for="token">Operations token</label>
+      <input id="token" data-testid="dashboard-token" type="password" spellcheck="false" autocomplete="off">
+    </div>
+    <button type="submit" data-testid="dashboard-open" id="open">Open ledger</button>
+    <button type="button" class="quiet" data-testid="dashboard-refresh" id="refresh">Refresh</button>
+    <div>
+      <label for="ecosystem">Ecosystem</label>
+      <select id="ecosystem" data-testid="exposures-ecosystem">
+        <option value="">all ecosystems</option>
+        <option value="plain">plain</option>
+        <option value="wren">wren</option>
+        <option value="heron">heron</option>
+        <option value="crane">crane</option>
+      </select>
+    </div>
+  </form>
+
+  <p class="notice" id="idle">Enter the operations token and open the ledger to read the fleet.</p>
+  <p class="notice" id="loading" hidden>Reading the fleet&hellip;</p>
+  <p class="notice error" id="error" data-testid="dashboard-error" role="alert" hidden><strong>Refused.</strong> <span id="error-text"></span></p>
+  <p class="notice error" id="failure" role="alert" hidden><strong>No answer.</strong> The service did not respond. Try Refresh.</p>
+
+  <section id="fleet" hidden aria-label="Fleet">
+    <dl class="summary">
+      <div><dt>Day</dt><dd data-testid="summary-day" id="s-day"></dd></div>
+      <div><dt>Open exposures</dt><dd data-testid="summary-open-exposures" id="s-open"></dd></div>
+      <div><dt>Overdue</dt><dd data-testid="summary-overdue" id="s-overdue"></dd></div>
+      <div><dt>Exploited open</dt><dd data-testid="summary-exploited-open" id="s-exploited"></dd></div>
+      <div><dt>Risk</dt><dd data-testid="summary-risk" id="s-risk"></dd></div>
+    </dl>
+    <div class="ledger-head" aria-hidden="true"><span>Deployment / advisory</span><span>Package</span><span>Version</span><span style="text-align:right">Fix by</span><span>State</span></div>
+    <div id="rows" data-testid="exposures"></div>
+    <p class="empty" id="empty" hidden>No open exposures in this ecosystem.</p>
+    <p class="more" id="more" hidden>Showing the first 50 exposures.</p>
+  </section>
+</main>
+<script>
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var opened = false, sequence = 0;
+
+  function show(name) {
+    ["idle", "loading", "error", "failure"].forEach(function (id) { $(id).hidden = id !== name; });
+    $("fleet").hidden = name !== "fleet";
+  }
+
+  function cell(tag, className, text, testid) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    node.textContent = text;
+    if (testid) node.setAttribute("data-testid", testid);
+    return node;
+  }
+
+  function row(e) {
+    var id = "exposure-" + e.deployment_id + "/" + e.advisory_id;
+    var state = e.exploited ? "exploited" : e.overdue ? "overdue" : "open";
+    var node = document.createElement("div");
+    node.className = "row";
+    node.setAttribute("data-testid", id);
+    var who = cell("span", "who", e.deployment_id);
+    who.appendChild(cell("small", "", e.advisory_id));
+    node.appendChild(who);
+    node.appendChild(cell("span", "", e.ecosystem + " " + e.package, id + "-package"));
+    node.appendChild(cell("span", "", e.version, id + "-version"));
+    node.appendChild(cell("span", "due", String(e.fix_by), id + "-due"));
+    var st = cell("span", "state", state, id + "-state");
+    st.setAttribute("data-state", state);
+    node.appendChild(st);
+    return node;
+  }
+
+  function render(summary, list) {
+    $("s-day").textContent = String(summary.day);
+    $("s-open").textContent = String(summary.open_exposures);
+    $("s-overdue").textContent = String(summary.overdue);
+    $("s-exploited").textContent = String(summary.exploited_open);
+    $("s-risk").textContent = String(summary.risk);
+    var rows = $("rows");
+    rows.textContent = "";
+    list.exposures.forEach(function (e) { rows.appendChild(row(e)); });
+    $("empty").hidden = list.exposures.length > 0;
+    $("more").hidden = !list.has_more;
+    show("fleet");
+  }
+
+  function get(path, token) {
+    return fetch(path, { headers: { Authorization: "Bearer " + token } });
+  }
+
+  async function load() {
+    var mine = ++sequence, token = $("token").value.trim();
+    var query = "/exposures?limit=50" + ($("ecosystem").value ? "&ecosystem=" + $("ecosystem").value : "");
+    $("open").disabled = $("refresh").disabled = true;
+    show("loading");
+    try {
+      var answers = await Promise.all([get("/summary", token), get(query, token)]);
+      if (mine !== sequence) return;
+      if (answers[0].status === 401 || answers[0].status === 403) {
+        $("error-text").textContent = "That token is not the operations token.";
+        opened = false;
+        show("error");
+      } else if (!answers[0].ok || !answers[1].ok) {
+        show("failure");
+      } else {
+        render(await answers[0].json(), await answers[1].json());
+        opened = true;
+      }
+    } catch (problem) {
+      if (mine === sequence) show("failure");
+    } finally {
+      if (mine === sequence) $("open").disabled = $("refresh").disabled = false;
+    }
+  }
+
+  $("controls").addEventListener("submit", function (event) { event.preventDefault(); load(); });
+  $("refresh").addEventListener("click", function () { if (opened || $("token").value) load(); });
+  $("ecosystem").addEventListener("change", function () { if (opened) load(); });
+})();
+</script>
+</body>
+</html>
