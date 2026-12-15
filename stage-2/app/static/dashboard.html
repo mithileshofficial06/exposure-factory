@@ -25,12 +25,14 @@ button:disabled { opacity: .55; cursor: wait; }
 .notice { border: 1.5px solid var(--ink); border-left-width: 8px; padding: .6rem .8rem; margin-bottom: 1rem; background: var(--wash); }
 .notice.error { border-color: var(--signal); }
 .notice strong { text-transform: uppercase; letter-spacing: .06em; }
-.summary { display: grid; grid-template-columns: repeat(5, 1fr); border-top: 1.5px solid var(--ink); border-bottom: 1.5px solid var(--ink); margin-bottom: 1.25rem; }
+.summary { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); border-top: 1.5px solid var(--ink); border-bottom: 1.5px solid var(--ink); margin-bottom: 1.25rem; }
 .summary div { padding: .5rem .6rem; border-right: 1px solid var(--ink); }
 .summary div:last-child { border-right: 0; }
 .summary dt { font-size: .7rem; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
-.summary dd { margin: 0; font-size: 1.35rem; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
-.ledger-head, .row { display: grid; grid-template-columns: 1.6fr 1.3fr 1fr 5rem 7rem; gap: .5rem; padding: .5rem .4rem; align-items: baseline; }
+.summary div { min-width: 0; }
+.summary dd { margin: 0; font-size: 1.35rem; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywhere; }
+.ledger-head, .row { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1.3fr) minmax(0, 1fr) minmax(3rem, 5rem) minmax(5.5rem, 7rem); gap: .5rem; padding: .5rem .4rem; align-items: baseline; }
+.row > * { min-width: 0; overflow-wrap: anywhere; }
 .ledger-head { font-size: .7rem; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); border-bottom: 1.5px solid var(--ink); }
 .row { border-bottom: 1px solid #bdb6a3; }
 .row .who { overflow-wrap: anywhere; }
@@ -40,12 +42,14 @@ button:disabled { opacity: .55; cursor: wait; }
 .row .state[data-state="exploited"] { color: var(--signal); border: 1.5px solid var(--signal); padding: 0 .35rem; justify-self: start; }
 .row .state[data-state="overdue"] { text-decoration: underline double; text-underline-offset: 3px; }
 .empty, .more { color: var(--faint); padding: .8rem .4rem; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 [hidden] { display: none !important; }
+html, body { max-width: 100%; overflow-x: hidden; }
 @media (max-width: 40rem) {
-  .summary { grid-template-columns: repeat(2, 1fr); }
+  .summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .summary div { border-bottom: 1px solid var(--ink); }
   .ledger-head { display: none; }
-  .row { grid-template-columns: 1fr 1fr; }
+  .row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .row .who { grid-column: 1 / -1; font-weight: 600; }
   .summary div:last-child { grid-column: 1 / -1; border-bottom: 0; }
   .row .due { text-align: left; }
@@ -66,7 +70,7 @@ button:disabled { opacity: .55; cursor: wait; }
       <input id="token" data-testid="dashboard-token" type="password" spellcheck="false" autocomplete="off">
     </div>
     <button type="submit" data-testid="dashboard-open" id="open">Open ledger</button>
-    <button type="button" class="quiet" data-testid="dashboard-refresh" id="refresh">Refresh</button>
+    <button type="button" class="quiet" data-testid="dashboard-refresh" id="refresh" disabled>Refresh</button>
     <div>
       <label for="ecosystem">Ecosystem</label>
       <select id="ecosystem" data-testid="exposures-ecosystem">
@@ -79,6 +83,7 @@ button:disabled { opacity: .55; cursor: wait; }
     </div>
   </form>
 
+  <p class="sr-only" id="status" role="status" aria-live="polite"></p>
   <p class="notice" id="idle">Enter the operations token and open the ledger to read the fleet.</p>
   <p class="notice" id="loading" hidden>Reading the fleet&hellip;</p>
   <p class="notice error" id="error" data-testid="dashboard-error" role="alert" hidden><strong>Refused.</strong> <span id="error-text"></span></p>
@@ -149,15 +154,33 @@ button:disabled { opacity: .55; cursor: wait; }
     show("fleet");
   }
 
-  function get(path, token) {
-    return fetch(path, { headers: { Authorization: "Bearer " + token } });
+  function announce(text) { $("status").textContent = text; }
+
+  function buttons(busy) {
+    $("open").disabled = busy;
+    $("refresh").disabled = busy || !opened;
   }
 
-  async function load() {
+  // Integers can exceed what a JavaScript number holds, so every number in a response is
+  // read as the text the service wrote.
+  var TOKENS = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+  function parse(text) {
+    return JSON.parse(text.replace(TOKENS, function (match) {
+      return match.charAt(0) === '"' ? match : '"' + match + '"';
+    }));
+  }
+
+  async function get(path, token) {
+    var response = await fetch(path, { headers: { Authorization: "Bearer " + token } });
+    return { status: response.status, ok: response.ok, body: response.ok ? parse(await response.text()) : null };
+  }
+
+  async function load(isOpen) {
     var mine = ++sequence, token = $("token").value.trim();
     var query = "/exposures?limit=50" + ($("ecosystem").value ? "&ecosystem=" + $("ecosystem").value : "");
-    $("open").disabled = $("refresh").disabled = true;
+    buttons(true);
     show("loading");
+    announce("Reading the fleet.");
     try {
       var answers = await Promise.all([get("/summary", token), get(query, token)]);
       if (mine !== sequence) return;
@@ -165,22 +188,31 @@ button:disabled { opacity: .55; cursor: wait; }
         $("error-text").textContent = "That token is not the operations token.";
         opened = false;
         show("error");
+        announce("Refused. That token is not the operations token.");
       } else if (!answers[0].ok || !answers[1].ok) {
+        opened = opened && !isOpen;
         show("failure");
+        announce("No answer from the service.");
       } else {
-        render(await answers[0].json(), await answers[1].json());
         opened = true;
+        render(answers[0].body, answers[1].body);
+        announce("Fleet loaded: " + answers[0].body.open_exposures + " open exposures.");
       }
     } catch (problem) {
-      if (mine === sequence) show("failure");
+      if (mine === sequence) {
+        opened = opened && !isOpen;
+        show("failure");
+        announce("No answer from the service.");
+      }
     } finally {
-      if (mine === sequence) $("open").disabled = $("refresh").disabled = false;
+      if (mine === sequence) buttons(false);
     }
   }
 
-  $("controls").addEventListener("submit", function (event) { event.preventDefault(); load(); });
-  $("refresh").addEventListener("click", function () { if (opened || $("token").value) load(); });
-  $("ecosystem").addEventListener("change", function () { if (opened) load(); });
+  $("controls").addEventListener("submit", function (event) { event.preventDefault(); load(true); });
+  $("refresh").addEventListener("click", function () { if (opened) load(false); });
+  $("ecosystem").addEventListener("change", function () { if (opened) load(false); });
+  buttons(false);
 })();
 </script>
 </body>

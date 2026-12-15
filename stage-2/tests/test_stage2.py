@@ -194,6 +194,24 @@ class RestartTest(unittest.TestCase):
         self.assertEqual([u["version"] for u in first[1]["plan"]["upgrades"]], ["2.0"])
 
 
+class LargeNumberTest(unittest.TestCase):
+    def test_days_beyond_a_float_stay_exact(self):
+        big = 9007199254740993
+        c = fresh()
+        release(c, "plain", "libz", "1.0.0", "2.0.0", day=big)
+        advisory(c, "A1", "plain", "libz", "2.0.0", day=big)
+        scan(c, "d1", ("plain", "libz", "1.0.0"), day=big)
+        self.assertEqual(c.call("GET", "/summary", "ops")[1], {
+            "day": big, "open_exposures": 1, "overdue": 0, "exploited_open": 0, "risk": 3 * 50})
+        self.assertEqual(c.call("GET", "/exposures", "ops")[1]["exposures"][0]["fix_by"], big + 90)
+        c.open()
+        self.assertEqual(c.call("GET", "/summary", "ops")[1]["day"], big)
+        _, doc = c.call("GET", "/_test/export")
+        other = Client()
+        other.call("POST", "/_test/import", body=doc)
+        self.assertEqual(other.call("GET", "/summary", "ops")[1]["day"], big)
+
+
 class DashboardTest(unittest.TestCase):
     def test_the_page_is_served_without_a_token_and_loads_nothing_elsewhere(self):
         c = Client()
