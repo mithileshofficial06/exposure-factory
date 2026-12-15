@@ -339,3 +339,26 @@ def test_dashboard_empty_fleet(env, browser):
     kids = page.locator('[data-testid="exposures"] > [data-testid^="exposure-"]').count()
     assert kids == 0
     ctx.close()
+
+
+def test_dashboard_refresh_before_open_shows_nothing(fleet, browser):
+    """Before dashboard-open succeeds, no summary-* or exposure-* element is visible (pressing dashboard-refresh first does not open the fleet)."""
+    ctx, page, _ = open_page(browser, fleet, 1280, 800)
+    tid(page, "dashboard-token").fill(OPS)
+    tid(page, "dashboard-refresh").click(force=True)
+    page.wait_for_timeout(1500)
+    assert visible_fleet(page) == 0
+    ctx.close()
+
+
+def test_dashboard_integers_are_exact(env, browser):
+    """summary-*: the five fields of GET /summary, each as a plain decimal integer (days beyond 2^53 stay exact)."""
+    big = 9007199254740993
+    expect(rel("plain", "libz", "1.0.0", big), 201)
+    assert summ()["day"] == big
+    for w, h in ((1280, 800), (390, 700)):
+        ctx, page, _ = open_page(browser, env, w, h)
+        sign_in(page)
+        until(lambda: tid(page, "summary-day").is_visible())
+        until(lambda: tid(page, "summary-day").inner_text().strip() == str(big))
+        ctx.close()
