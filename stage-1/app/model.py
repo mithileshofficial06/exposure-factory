@@ -44,6 +44,7 @@ class State:
         self.advisories_by_package = {}
         self.exposures = {}
         self.plans = {}
+        self.target_cache = {}
         self.idempotency = {}
         self._summary = None
 

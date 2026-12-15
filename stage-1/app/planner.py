@@ -40,6 +40,15 @@ class _PackageTargets:
         return self._suffix[bisect_right(self.versions, version)]
 
 
+def _targets_for(state, package):
+    """Cached per package until a release or advisory of that package is added."""
+    stamp = (len(state.releases.get(package, ())), len(state.advisories_by_package.get(package, ())))
+    cached = state.target_cache.get(package)
+    if cached is None or cached[0] != stamp:
+        cached = state.target_cache[package] = (stamp, _PackageTargets(state, package))
+    return cached[1]
+
+
 def _best_target(state, targets, current, open_values, criticality, day):
     best = None
     for profile, version in targets.newer_than(current):
@@ -77,7 +86,7 @@ def plan_upgrades(state, day, slots):
             by_package.setdefault(advisory["package"], {})[adv_id] = value
         for package, open_values in by_package.items():
             if package not in targets:
-                targets[package] = _PackageTargets(state, package)
+                targets[package] = _targets_for(state, package)
             best = _best_target(state, targets[package], dep["packages"][package],
                                 open_values, dep["criticality"], day)
             if best is not None:
