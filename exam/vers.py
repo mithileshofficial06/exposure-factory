@@ -35,9 +35,9 @@ def wren_key(v):
             if i.isdigit():
                 if not re.fullmatch(NUM, i):
                     return None
-                ids.append((0, int(i), ""))
+                ids.append((1, int(i), ""))
             else:
-                ids.append((1, 0, i))
+                ids.append((0, 0, i))
     return (core, ids)
 
 
@@ -53,7 +53,7 @@ def wren_cmp(a, b):
         return -1
     for x, y in zip(pa, pb):
         if x != y:
-            return _c(x, y)   # numeric (0,..) older than alphanumeric (1,..); numbers as ints; strings as strings
+            return _c(x, y)   # a numeric identifier is newer than an alphanumeric one
     return _c(len(pa), len(pb))
 
 

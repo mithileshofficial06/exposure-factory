@@ -2,6 +2,7 @@ import random
 import pytest
 from conftest import CFG, T1, T2, FEED, SCAN, OPS
 from helpers2 import *
+from helpers import fixby_off, weight
 import vers
 
 
@@ -307,7 +308,7 @@ def test_new_posts_need_keys(env):
         expect(yank("plain", "libz", "1.0.0", 1, key=k), 422, "validation_failed")
         expect(freeze("d1", 2, 3, 1, key=k), 422, "validation_failed")
     expect(yank("plain", "libz", "1.0.0", 1, key="k" * 200), 200)
-    expect(freeze("d1", 2, 3, 1, key="k" * 200), 409, "idempotency_key_reuse")
+    expect(freeze("d1", 2, 3, 1, key="k" * 200), 201)      # keys are scoped to the caller: feed and ops do not share
 
 
 # ------------------------------------------------------------------ model walk
@@ -461,7 +462,7 @@ def run_walk(seed):
             for u in p["upgrades"]:
                 per.setdefault(u["deployment_id"], {})[(u["ecosystem"], u["package"])] = u["version"]
             for d, ups in per.items():
-                running[d] = dict(running[d], **ups)
+                running[d] = {**running[d], **ups}
                 expect(scn(d, [(k[0], k[1], v) for k, v in sorted(running[d].items())], day), 200)
         refresh()
         verify("seed %d step %d" % (seed, step))

@@ -179,8 +179,8 @@ def test_version_grammar_in_scan_and_ranges(env, eco):
         expect(scn("d1", [(eco, "g", v)], d()), 422, "validation_failed")
         expect(adv("X", eco, "g", [rng(v, None)], 1, 1, d()), 422, "validation_failed")
         expect(adv("X", eco, "g", [rng(None, v)], 1, 1, d()), 422, "validation_failed")
-    for v in VALID[eco][:6]:
-        ok = adv("V-%s" % v, eco, "g", [rng(v, None)], 1, 1, d())
+    for n, v in enumerate(VALID[eco][:6]):
+        ok = adv("V%d" % n, eco, "g", [rng(v, None)], 1, 1, d())
         assert ok[0] == 201, (v, ok)
     assert d.d >= 0
     expect(rawcall("GET", "/advisories/X", OPS), 404, "not_found")
@@ -216,8 +216,8 @@ def test_version_length_limit(env):
 
 ORDER = {
     "plain": [["0.9.9"], ["1.0.0"], ["1.2.0"], ["1.9.0"], ["1.10.0"], ["2.0.0"], ["10.0.0"]],
-    "wren": [["1.0.0-0"], ["1.0.0-1"], ["1.0.0-2"], ["1.0.0-10"], ["1.0.0-A"], ["1.0.0-B"], ["1.0.0-a"], ["1.0.0-alpha"], ["1.0.0-alpha.1"],
-             ["1.0.0-alpha.beta"], ["1.0.0-beta"], ["1.0.0-beta.2"], ["1.0.0-beta.11"], ["1.0.0-rc.1"], ["1.0.0", "1.0.0+b1", "1.0.0+z.9"],
+    "wren": [["1.0.0-A"], ["1.0.0-B"], ["1.0.0-a"], ["1.0.0-alpha"], ["1.0.0-alpha.beta"], ["1.0.0-alpha.1"], ["1.0.0-beta"], ["1.0.0-beta.2"],
+             ["1.0.0-beta.11"], ["1.0.0-rc.1"], ["1.0.0-0"], ["1.0.0-1"], ["1.0.0-2"], ["1.0.0-10"], ["1.0.0", "1.0.0+b1", "1.0.0+z.9"],
              ["1.0.1-0"], ["1.0.1"], ["1.1.0"], ["1.10.0"], ["2.0.0-rc.1+exp"], ["2.0.0"]],
     "heron": [["0.9"], ["1.0.dev1"], ["1.0.dev2"], ["1.0.dev10"], ["1.0a1"], ["1.0a2"], ["1.0b1"], ["1.0rc1"], ["1.0rc2"], ["1.0", "1.0.0", "1.0.0.0", "0!1.0"],
               ["1.0.post1", "1.0.0.post1"], ["1.0.post2"], ["1.0.1.dev1"], ["1.0.1"], ["1.1"], ["1.9"], ["1.10"], ["2.0.dev0"], ["2"], ["1!0.1"], ["1!1"], ["2!0"]],
@@ -242,9 +242,10 @@ def test_version_order(env, eco):
 
 
 def test_crane_digit_runs_and_wren_numeric_ids(env):
-    """Two digit runs compare as numbers; an empty run is 0. A numeric identifier is newer... older than an alphanumeric one."""
-    order_check("crane", [["1.0a"], ["1.0a1"], ["1.0a2"], ["1.0a10"], ["1.0.1"], ["1.0.2"], ["1.0.10"], ["1.0.100"], ["1.1"], ["1.10"]], "dr", Day())
-    order_check("wren", [["1.0.0-1.9"], ["1.0.0-1.10"], ["1.0.0-1.a"], ["1.0.0-1.a.0"], ["1.0.0-1.b"], ["1.0.0-2"], ["1.0.0-9"], ["1.0.0-10"], ["1.0.0-a"]], "ni", Day())
+    """Two digit runs compare as numbers; an empty run is 0. a numeric identifier is newer than an alphanumeric one."""
+    d = Day()
+    order_check("crane", [["1.0a"], ["1.0a1"], ["1.0a2"], ["1.0a10"], ["1.0.1"], ["1.0.2"], ["1.0.10"], ["1.0.100"], ["1.1"], ["1.10"]], "dr", d)
+    order_check("wren", [["1.0.0-a"], ["1.0.0-1.a"], ["1.0.0-1.a.0"], ["1.0.0-1.b"], ["1.0.0-1.9"], ["1.0.0-1.10"], ["1.0.0-2"], ["1.0.0-9"], ["1.0.0-10"]], "ni", d)
 
 
 # ------------------------------------------------------- same version semantics
