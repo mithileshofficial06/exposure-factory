@@ -5,6 +5,24 @@ from conftest import CFG, T1, T2, FEED, SCAN, OPS
 
 C = None
 AUTO = object()
+NORMALIZE = True   # stage-1 regression tests ignore '"ecosystem": "plain"' (stage 2 adds it to every record)
+
+
+def _strip_plain(x):
+    if isinstance(x, dict):
+        return {k: _strip_plain(v) for k, v in x.items() if not (k == "ecosystem" and v == "plain")}
+    if isinstance(x, list):
+        return [_strip_plain(v) for v in x]
+    return x
+
+
+def rawcall(method, path, tok=None, body=None, key=AUTO, raw=None, headers=None):
+    global NORMALIZE
+    old, NORMALIZE = NORMALIZE, False
+    try:
+        return call(method, path, tok, body, key, raw, headers)
+    finally:
+        NORMALIZE = old
 
 
 def bind(url):
@@ -36,6 +54,8 @@ def call(method, path, tok=None, body=None, key=AUTO, raw=None, headers=None):
         j = r.json()
     except Exception:
         j = None
+    if NORMALIZE and not path.startswith("/_test") and j is not None:
+        j = _strip_plain(j)
     call.last_elapsed = r.elapsed.total_seconds()
     return r.status_code, j
 
