@@ -176,8 +176,8 @@ html, body { max-width: 100%; overflow-x: hidden; }
   }
 
   async function load(isOpen) {
-    var mine = ++sequence, token = $("token").value.trim();
-    var query = "/exposures?limit=50" + ($("ecosystem").value ? "&ecosystem=" + $("ecosystem").value : "");
+    var mine = ++sequence, token = $("token").value.trim(), chosen = $("ecosystem").value;
+    var query = "/exposures?limit=50" + (chosen ? "&ecosystem=" + chosen : "");
     buttons(true);
     show("loading");
     announce("Reading the fleet.");
@@ -193,6 +193,10 @@ html, body { max-width: 100%; overflow-x: hidden; }
         opened = opened && !isOpen;
         show("failure");
         announce("No answer from the service.");
+      } else if (chosen !== $("ecosystem").value) {
+        opened = true;      // the filter changed while this answer was on its way: ask again
+        load(false);
+        return;
       } else {
         opened = true;
         render(answers[0].body, answers[1].body);

@@ -130,6 +130,76 @@ class DashboardBrowserTest(unittest.TestCase):
             self.assertLessEqual(box["x"] + box["width"], width)
             self.assertGreaterEqual(box["x"], 0)
 
+    def held_page(self, width):
+        """A page whose next two responses (summary and exposures) wait until `release` is called."""
+        page = self.page(width)
+        state = {"hold": False, "held": []}
+
+        def handler(route):
+            if state["hold"] and len(state["held"]) < 2:
+                state["held"].append(route)
+            else:
+                route.continue_()
+
+        page.route("**/summary", handler)
+        page.route("**/exposures*", handler)
+
+        def hold():
+            state["held"].clear()
+            state["hold"] = True
+
+        def release():
+            for route in state["held"]:
+                route.continue_()
+            state["hold"] = False
+
+        def both_held():
+            for _ in range(100):
+                if len(state["held"]) == 2:
+                    return
+                page.wait_for_timeout(50)
+            raise AssertionError("the requests were not made")
+
+        return page, hold, both_held, release
+
+    def agree(self, page, ecosystem, rows):
+        page.wait_for_function("document.querySelector('[data-testid=dashboard-open]').disabled === false")
+        self.assertEqual(page.get_by_test_id("exposures-ecosystem").input_value(), ecosystem)
+        self.assertEqual(page.locator("[data-testid=exposures] > div").count(), rows)
+        self.assertEqual(page.locator("#empty").is_visible(), rows == 0)
+
+    def test_a_filter_chosen_while_the_first_load_is_pending_is_applied(self):
+        self.seed(ecosystem="wren")
+        for width in WIDTHS:
+            page, hold, both_held, release = self.held_page(width)
+            page.get_by_test_id("dashboard-token").fill("ops")
+            hold()
+            page.get_by_test_id("dashboard-open").click()
+            both_held()
+            page.get_by_test_id("exposures-ecosystem").select_option("crane")
+            release()
+            page.get_by_test_id("summary-day").wait_for()
+            self.agree(page, "crane", 0)
+            page.get_by_test_id("exposures-ecosystem").select_option("wren")
+            page.locator("[data-testid=exposures] > div").first.wait_for()
+            self.agree(page, "wren", 1)
+
+    def test_a_filter_chosen_while_a_refresh_is_pending_is_applied(self):
+        self.seed(ecosystem="wren")
+        for width in WIDTHS:
+            page, hold, both_held, release = self.held_page(width)
+            page.get_by_test_id("dashboard-token").fill("ops")
+            page.get_by_test_id("dashboard-open").click()
+            page.locator("[data-testid=exposures] > div").first.wait_for()
+            hold()
+            page.get_by_test_id("dashboard-refresh").click()
+            both_held()
+            page.get_by_test_id("exposures-ecosystem").select_option("crane")
+            release()
+            page.locator("#empty").wait_for()
+            page.wait_for_timeout(300)
+            self.agree(page, "crane", 0)
+
     def test_loading_is_announced(self):
         page = self.page()
         self.assertEqual(page.locator("[role=status][aria-live=polite]").count(), 1)
