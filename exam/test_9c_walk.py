@@ -516,3 +516,46 @@ def test_late_scan_after_chained_export_with_later_scans(env, old):
     assert ex4(as_of=9) == before9
     assert all_expos() == [] and sm4(9, 13)[1] == expect(summ_as(9), 200)
     assert ex4(as_of=9, known=12) == before9
+
+
+@pytest.mark.parametrize("old", ["stage1", "stage2"])
+def test_late_scan_after_chained_export_with_reopening(env, old):
+    """Same-day requests are ordered by acceptance order; an exposure that closes and later holds again is a new exposure (an old export, a stage-3 service that closes and reopens it on day 5, then a late scan at stage 4)."""
+    srv, Cl = {"stage1": (build_s1_service, S1), "stage2": (build_stage2_service, S2)}[old]
+    s = srv()
+    try:
+        c = Cl(s.url)
+        assert c.call("POST", "/_test/reset", body=CFG)[0] == 204
+        for v in ("1.0.0", "1.1.0"):
+            assert c.call("POST", "/releases", FEED, {"package": "lib", "version": v, "day": 0}, "r" + v)[0] == 201
+        assert c.call("POST", "/releases", FEED, {"package": "side", "version": "1.0.0", "day": 0}, "rs")[0] == 201
+        assert c.call("POST", "/advisories", FEED, {"advisory_id": "A1", "package": "lib", "ranges": [rng(None, "1.1.0")], "severity": 95, "likelihood": 5, "day": 0}, "a1")[0] == 201
+        assert c.call("POST", "/deployments/d1/scans", SCAN, {"day": 1, "packages": [{"package": "lib", "version": "1.0.0"}]}, "s1")[0] == 200
+        assert c.call("POST", "/deployments/d1/scans", SCAN, {"day": 5, "packages": [{"package": "lib", "version": "1.0.0"}, {"package": "side", "version": "1.0.0"}]}, "s5")[0] == 200
+        doc = httpx.get(s.url + "/_test/export", timeout=30, trust_env=False).json()
+    finally:
+        s.close()
+    s3 = build_stage3_service()
+    try:
+        assert httpx.post(s3.url + "/_test/reset", json=bigcfg(1), timeout=30, trust_env=False).status_code == 204
+        assert httpx.post(s3.url + "/_test/import", json=doc, timeout=60, trust_env=False).status_code == 204
+        c3 = S3(s3.url)
+        pk = lambda v: [{"package": "lib", "version": v}, {"package": "side", "version": "1.0.0"}]
+        assert c3.call("POST", "/deployments/d1/scans", SCAN, {"day": 5, "packages": pk("1.1.0")}, "p5a")[0] == 200     # closes
+        assert c3.call("POST", "/deployments/d1/scans", SCAN, {"day": 5, "packages": pk("1.0.0")}, "p5b")[0] == 200     # reopens: a new exposure
+        assert c3.call("POST", "/releases", FEED, {"package": "bump", "version": "1.0.0", "day": 7}, "rb")[0] == 201
+        doc3 = httpx.get(s3.url + "/_test/export", timeout=30, trust_env=False).json()
+    finally:
+        s3.close()
+    reset(bigcfg(1))
+    assert rawcall("POST", "/_test/import", body=doc3)[0] == 204
+    s4, doc4 = rawcall("GET", "/_test/export")                               # the stage-4 service's own round trip
+    assert s4 == 200
+    reset(bigcfg(1))
+    assert rawcall("POST", "/_test/import", body=doc4)[0] == 204
+    assert [(x["opened_day"], x["fix_by"]) for x in all_expos()] == [(5, 12)]
+    expect(rel("plain", "bump2", "1.0.0", 10), 201)
+    expect(scn("d1", [("plain", "lib", "1.0.0")], 7), 200)                  # late: drops only the sidecar
+    for got in (all_expos(), ex4(as_of=7), ex4(as_of=7, known=7), ex4(as_of=10)):
+        assert [(x["opened_day"], x["fix_by"]) for x in got] == [(5, 12)], got
+    assert sm4(7, 7)[1]["risk"] == 3 * 95
