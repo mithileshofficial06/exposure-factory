@@ -25,7 +25,7 @@ from .packages import sort_key, split_key
 HORIZON = 21
 TRIES = 3                 # versions tried for a target group when looking for good alternatives
 NODES = 200                # search nodes spent on one such try
-PLAN_SECONDS = 0.3        # time the first phase may spend searching for bundles in a whole plan
+PLAN_SECONDS = 0.4        # time the first phase may spend searching for bundles in a whole plan
 EXHAUSTIVE_NODES = 5000000  # search nodes allowed when proving that no set fits (rule 4); a safety net, never reached by the tests
 
 
@@ -512,6 +512,18 @@ class _Plan:
             if weekday in dep["windows"] and not state.is_frozen(dep, self.day):
                 self.deployments[dep_id] = _Deployment(state, dep_id)
 
+    def potential(self, ctx):
+        """What the deployment's exposures are worth at most: the best gain each exposed package could
+        give, summed. The first phase looks at the deployments in this order, so that if its time
+        runs out it is the least valuable ones that go unsearched for bundles."""
+        state, total = self.state, 0
+        for package in {state.advisories[adv]["package"] for adv in state.exposures[ctx.dep_id]}:
+            index = _package_index(state, package)
+            current = index.profile_of(state, ctx.running[package])
+            total += max((self.scorer.profile_gain(ctx.dep_id, current, profile)
+                          for profile, _ in index.groups(state, ctx.running[package])), default=0)
+        return total
+
     def first_phase(self):
         """Take, best first, the alternatives that lower the loss."""
         alive, heap, sharers, by_unit = {}, [], {}, {}
@@ -559,7 +571,7 @@ class _Plan:
                     add(alt)
                     push(alt)
 
-        for ctx in list(self.deployments.values()):
+        for ctx in sorted(self.deployments.values(), key=self.potential, reverse=True):
             generate(ctx)
         while heap:
             _, _, _, cost, was, ident = heapq.heappop(heap)

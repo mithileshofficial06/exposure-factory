@@ -77,6 +77,7 @@ def main():
     gc.collect()
     gc.freeze()
     gc.set_threshold(5000, 20, 1000000)
+    service.start_warmer()
     sys.setswitchinterval(0.001)  # many short requests: hand the interpreter over quickly
     port = int(os.environ.get("PORT", "8080"))
     Server(("0.0.0.0", port), make_handler(service)).serve_forever()

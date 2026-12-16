@@ -1,6 +1,8 @@
 """Request pipeline: token, role, path ids, body, repeated key, stale day, state."""
 import gc
 import json
+import threading
+import time
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import routes, snapshot
@@ -11,11 +13,15 @@ from .model import State, caller_kind
 from .planner import plan_upgrades
 
 
+WARM_AFTER = 0.15   # seconds without a request before the export is rebuilt
+
+
 class Service:
     def __init__(self, journal, planner=plan_upgrades):
         self.journal = journal
         self.planner = planner
         self.lock = FairLock()
+        self.last_request = time.monotonic()
         self.state = self._adopt(State())
         for record in journal.read():
             self._replay(record)
@@ -47,9 +53,29 @@ class Service:
         state.remember(record["caller"], record["key"], record["path"], record["body"],
                        record["status"], record["response"])
 
+    # ---- keeping the export warm --------------------------------------
+    def start_warmer(self):
+        """Rebuild the export document in a quiet moment after each change, so that the first export
+        after a run of requests finds it ready. The build happens under the same lock as requests and
+        is keyed by the state's revision, so an export is never older than the last answered request."""
+        threading.Thread(target=self._warm_loop, daemon=True).start()
+
+    def _warm_loop(self):
+        while True:
+            time.sleep(WARM_AFTER)
+            if time.monotonic() - self.last_request < WARM_AFTER:
+                continue
+            with self.lock:
+                state = self.state
+                cache = state.export_cache
+                if state.initialised and (cache is None or cache[0] != state.revision):
+                    gc.freeze()           # what the state holds now is long-lived: leave it to no collection
+                    snapshot.export(state)
+
     # ---- entry point --------------------------------------------------
     def handle(self, method, target, headers, raw_body):
         """Returns (status, payload or None). headers keys are lower case."""
+        self.last_request = time.monotonic()
         url = urlsplit(target)
         path = unquote(url.path)
         try:
@@ -58,6 +84,7 @@ class Service:
                     return self._dispatch(method, path, url.query, headers, raw_body)
             finally:  # outside the lock; the journal thread syncs batches
                 self.journal.wait_durable()
+                self.last_request = time.monotonic()
         except ApiError as error:
             return error.status, error.body()
         except Exception:  # never drop a connection: an unforeseen defect is a 500

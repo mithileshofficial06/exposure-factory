@@ -479,6 +479,24 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(other.call("POST", "/_test/import", body=refused[1])[0], 204)
         self.assertEqual(other.call("GET", "/_test/export"), refused)
 
+    def test_a_warm_export_is_ready_after_a_quiet_moment_and_never_stale(self):
+        import app.service as service_module
+        service_module.WARM_AFTER = 0.05
+        c = self.build()
+        c.service.start_warmer()
+        c.post("/releases", "feed", {"ecosystem": "wren", "package": "libz", "version": "8.0.0", "day": 20})
+        for _ in range(100):
+            time.sleep(0.05)
+            cache = c.service.state.export_cache
+            if cache is not None and cache[0] == c.service.state.revision:
+                break
+        self.assertEqual(c.service.state.export_cache[0], c.service.state.revision)
+        self.assertIn("8.0.0", json.dumps(c.call("GET", "/_test/export")[1]))
+        for n in range(5):                  # writes racing the warmer: every export shows the last write
+            c.post("/releases", "feed", {"ecosystem": "wren", "package": "libz", "version": "8.%d.0" % (n + 1), "day": 21})
+            self.assertIn("8.%d.0" % (n + 1), json.dumps(c.call("GET", "/_test/export")[1]))
+            time.sleep(0.06)
+
     def test_the_past_survives_a_restart_and_an_export(self):
         c = self.build()
         reads = ["/exposures?as_of=%d" % d for d in range(10)] + ["/summary?as_of=%d" % d for d in range(10)] \
