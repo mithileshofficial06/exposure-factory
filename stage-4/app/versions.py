@@ -5,6 +5,7 @@ when their keys are equal, and the keys of one ecosystem sort in that ecosystem'
 Keys of different ecosystems are never compared.
 """
 import re
+from functools import lru_cache
 
 ECOSYSTEMS = ("plain", "wren", "heron", "crane")
 LONGEST = 64
@@ -83,4 +84,9 @@ def parse(ecosystem, text):
     """The canonical key of a version, or None when text is not a version of the ecosystem."""
     if not isinstance(text, str) or len(text) > LONGEST or not text.isascii():
         return None
+    return _parse(ecosystem, text)
+
+
+@lru_cache(maxsize=200000)
+def _parse(ecosystem, text):
     return _PARSERS[ecosystem](text)
