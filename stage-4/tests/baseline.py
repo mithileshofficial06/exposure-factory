@@ -1,6 +1,7 @@
-"""The job's starting policy (stage 3), as a planner, to measure the quarter's loss against."""
+"""The job's starting policy (stage 4: open exposures accepted on the plan's day are left off the list), as a planner, to measure the quarter's loss against."""
 from app.graph import inside
-from app.model import State, in_ranges
+from app.model import State
+from app.rules import in_ranges
 from app.packages import split_key
 from app.planner import _Deployment, _Plan
 
@@ -9,7 +10,8 @@ def starting_policy(state: State, day, slots):
     plan = _Plan(state, day, slots)
     plan.eligible()
     rows = sorted(((-state.weight(dep_id, adv_id, day), dep_id, adv_id)
-                   for dep_id in plan.deployments for adv_id in state.exposures[dep_id]))
+                   for dep_id in plan.deployments for adv_id in state.exposures[dep_id]
+                   if state.accepted_now(dep_id, adv_id, day) is None))
     while True:
         if _walk(plan, state, rows):
             continue

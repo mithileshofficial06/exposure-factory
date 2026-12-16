@@ -1,0 +1,299 @@
+import copy
+import json
+import os
+import subprocess
+import sys
+import unittest
+
+from tests.harness import RESET, Client
+from tests.test_stage2 import advisory, fresh, release, scan
+
+STAGE_3 = os.path.join(os.path.dirname(__file__), "..", "..", "stage-3")
+
+
+def amend(c, adv, body, key="auto"):
+    return c.post("/advisories/%s/amendments" % adv, "feed", body, key)
+
+
+def setup(c=None):
+    c = c or fresh()
+    for v in ("1.0.0", "1.1.0", "1.2.0", "1.3.0"):
+        release(c, "plain", "libz", v)
+    return c
+
+
+def listed(c, query="", token="ops"):
+    status, body = c.call("GET", "/exposures" + query, token)
+    return status, [(e["deployment_id"], e["advisory_id"], e["version"], e["opened_day"], e["fix_by"],
+                     e["overdue"], e["exploited"], e["accepted_until"]) for e in body.get("exposures", [])]
+
+
+class AdvisoryRevisionTest(unittest.TestCase):
+    def test_amendment_moves_ranges_and_severity_from_its_day(self):
+        c = setup()
+        advisory(c, "A1", "plain", "libz", "1.1.0", severity=50, day=1)
+        scan(c, "d1", ("plain", "libz", "1.1.0"), day=1)
+        scan(c, "d2", ("plain", "libz", "1.0.0"), day=1)
+        self.assertEqual([r[0] for r in listed(c)[1]], ["d2"])
+        status, body = amend(c, "A1", {"day": 5, "ranges": [{"introduced": "1.0.0", "fixed": "1.3.0"}], "severity": 95})
+        self.assertEqual(status, 200)
+        self.assertEqual((body["advisory"]["amended_day"], body["advisory"]["severity"], body["advisory"]["withdrawn_day"]),
+                         (5, 95, None))
+        rows = listed(c)[1]
+        self.assertEqual([(r[0], r[3], r[4]) for r in rows], [("d1", 5, 12), ("d2", 1, 8)])  # fix_by follows today's severity
+        self.assertEqual([r[0] for r in listed(c, "?as_of=3")[1]], ["d2"])
+        self.assertEqual([(r[0], r[4]) for r in listed(c, "?as_of=3")[1]], [("d2", 91)])  # severity 50 then: 90 days
+        self.assertEqual(c.call("GET", "/advisories/A1", "ops")[1]["advisory"]["ranges"],
+                         [{"introduced": "1.0.0", "fixed": "1.3.0"}])
+
+    def test_amendment_validation(self):
+        c = setup()
+        advisory(c, "A1", "plain", "libz", "1.1.0", day=1)
+        for body in ({"day": 2}, {"day": 2, "ranges": []}, {"day": 2, "severity": 101}, {"day": 2, "severity": True},
+                     {"day": 2, "ranges": [{"introduced": "2.0.0", "fixed": "1.0.0"}]}, {"day": 2, "ranges": "x"},
+                     {"day": 2, "extra": 1}, {"severity": 5}, {"day": -1, "severity": 5}):
+            self.assertEqual(amend(c, "A1", body)[0], 422, body)
+        self.assertEqual(amend(c, "NOPE", {"day": 2, "severity": 5})[0], 404)
+        self.assertEqual(c.post("/advisories/A1/amendments", "ops", {"day": 2, "severity": 5})[0], 403)
+        self.assertEqual(amend(c, "A1", {"day": 0, "severity": 5})[1]["error"]["code"], "stale_time")
+        self.assertEqual(amend(c, "A1", {"day": 2, "severity": 5}, key=None)[0], 422)
+
+    def test_withdrawal_closes_everything_and_blocks_further_changes(self):
+        c = setup()
+        advisory(c, "A1", "plain", "libz", "1.2.0", day=1)
+        scan(c, "d1", ("plain", "libz", "1.0.0"), day=1)
+        status, body = c.post("/advisories/A1/withdrawal", "feed", {"day": 4})
+        self.assertEqual((status, body["advisory"]["withdrawn_day"]), (200, 4))
+        self.assertEqual(listed(c)[1], [])
+        self.assertEqual([r[0] for r in listed(c, "?as_of=3")[1]], ["d1"])
+        self.assertEqual(c.call("GET", "/summary", "ops")[1]["open_exposures"], 0)
+        for path, body in (("withdrawal", {"day": 5}), ("amendments", {"day": 5, "severity": 1}),
+                           ("exploited", {"day": 5})):
+            self.assertEqual(c.post("/advisories/A1/" + path, "feed", body)[1]["error"]["code"], "withdrawn", path)
+        scan(c, "d2", ("plain", "libz", "1.0.0"), day=6)
+        self.assertEqual(listed(c)[1], [])
+        _, plan = c.post("/plans", "ops", {"day": 7, "slots": 5})
+        self.assertEqual(plan["plan"]["upgrades"], [])
+
+    def test_exploited_since(self):
+        c = setup()
+        advisory(c, "A1", "plain", "libz", "1.2.0", day=3)
+        scan(c, "d1", ("plain", "libz", "1.0.0"), day=3)
+        for body in ({"day": 9, "since": 10}, {"day": 9, "since": -1}, {"day": 9, "since": "5"}, {"day": 9, "since": 1.5},
+                     {"day": 9, "since": None}, {"day": 9, "since": True}):
+            self.assertEqual(c.post("/advisories/A1/exploited", "feed", body)[0], 422, body)
+        self.assertEqual(c.post("/advisories/A1/exploited", "feed", {"day": 9, "since": 2})[1]["error"]["code"],
+                         "before_publication")
+        status, body = c.post("/advisories/A1/exploited", "feed", {"day": 9, "since": 5})
+        self.assertEqual((status, body["advisory"]["exploited_day"]), (200, 5))
+        self.assertEqual(c.post("/advisories/A1/exploited", "feed", {"day": 9})[1]["error"]["code"], "already_exploited")
+        self.assertEqual([r[6] for r in listed(c, "?as_of=4")[1]], [False])
+        self.assertEqual([r[6] for r in listed(c, "?as_of=5")[1]], [True])
+        self.assertEqual(c.call("GET", "/summary?as_of=5", "ops")[1]["risk"], 3 * 50 * 10)
+        self.assertEqual(c.call("GET", "/summary?as_of=4", "ops")[1]["risk"], 3 * 50)
+
+
+class LateScanTest(unittest.TestCase):
+    def test_a_late_scan_rewrites_the_days_it_covers(self):
+        c = setup()
+        advisory(c, "A1", "plain", "libz", "1.2.0", severity=95, day=1)
+        scan(c, "d1", ("plain", "libz", "1.2.0"), day=2)
+        scan(c, "d1", ("plain", "libz", "1.2.0"), day=10)
+        self.assertEqual(listed(c)[1], [])
+        status, body = scan(c, "d1", ("plain", "libz", "1.0.0"), day=5)        # late, 5 days back
+        self.assertEqual(status, 200)
+        self.assertEqual(body["deployment"]["last_scan_day"], 10)
+        self.assertEqual(body["deployment"]["packages"][0]["version"], "1.2.0")  # the day 10 scan still decides now
+        self.assertEqual(listed(c)[1], [])
+        for day, want in ((4, []), (5, ["d1"]), (9, ["d1"]), (10, [])):
+            self.assertEqual([r[0] for r in listed(c, "?as_of=%d" % day)[1]], want, day)
+        _, past = c.call("GET", "/exposures?as_of=7", "ops")
+        self.assertEqual((past["exposures"][0]["opened_day"], past["exposures"][0]["version"], past["exposures"][0]["fix_by"]),
+                         (5, "1.0.0", 12))
+        self.assertEqual(c.call("GET", "/deployments/d1?as_of=7", "ops")[1]["deployment"]["last_scan_day"], 5)
+        self.assertEqual(c.call("GET", "/summary?as_of=7", "ops")[1]["open_exposures"], 1)
+
+    def test_how_late_a_scan_may_be(self):
+        c = setup()
+        advisory(c, "A1", "plain", "libz", "1.2.0", day=1)
+        c.post("/releases", "feed", {"package": "other", "version": "1.0.0", "day": 30})
+        self.assertEqual(scan(c, "d1", ("plain", "libz", "1.0.0"), day=15)[1]["error"]["code"], "stale_time")
+        self.assertEqual(scan(c, "d1", ("plain", "libz", "1.0.0"), day=16)[0], 200)
+        self.assertEqual(c.post("/releases", "feed", {"package": "other", "version": "2.0.0", "day": 29})[1]["error"]["code"],
+                         "stale_time")      # only scans may lag
+        self.assertEqual(c.post("/advisories/A1/amendments", "feed", {"day": 29, "severity": 1})[1]["error"]["code"],
+                         "stale_time")
+        self.assertEqual(c.post("/freezes", "ops", {"deployment_id": "d1", "from": 29, "until": 30, "day": 29})[0], 409)
+        self.assertEqual(c.call("GET", "/summary", "ops")[1]["day"], 30)      # a late scan never lowers the highest day
+
+    def test_a_late_scan_and_an_amendment_in_the_order_of_moments(self):
+        c = setup()
+        advisory(c, "A1", "plain", "libz", "1.1.0", day=1)
+        scan(c, "d1", ("plain", "libz", "1.1.0"), day=2)
+        amend(c, "A1", {"day": 6, "ranges": [{"introduced": None, "fixed": "1.3.0"}]})
+        self.assertEqual([r[0] for r in listed(c)[1]], ["d1"])
+        scan(c, "d1", ("plain", "libz", "1.0.0"), day=4)            # exposed from 4 to 6 (it was covered), then both
+        self.assertEqual([(r[0], r[3]) for r in listed(c, "?as_of=3")[1]], [])
+        self.assertEqual([(r[0], r[3]) for r in listed(c, "?as_of=5")[1]], [("d1", 4)])
+        self.assertEqual([(r[0], r[3]) for r in listed(c, "?as_of=6")[1]], [("d1", 4)])     # the amendment still covers it
+        scan(c, "d2", ("plain", "libz", "1.0.0"), day=6)
+        self.assertEqual([r[0] for r in listed(c)[1]], ["d1", "d2"])
+
+    def test_last_scan_day_is_the_highest_day(self):
+        c = setup()
+        scan(c, "d1", ("plain", "libz", "1.1.0"), day=8)
+        scan(c, "d1", ("plain", "libz", "1.0.0"), day=3)
+        self.assertEqual(c.call("GET", "/deployments/d1", "ops")[1]["deployment"]["last_scan_day"], 8)
+
+
+class KnownTest(unittest.TestCase):
+    def build(self):
+        c = setup()
+        advisory(c, "A1", "plain", "libz", "1.2.0", severity=95, day=1)            # request 1
+        scan(c, "d1", ("plain", "libz", "1.0.0"), day=2)                           # request 2
+        c.post("/advisories/A1/exploited", "feed", {"day": 6, "since": 3})         # request 3
+        scan(c, "d1", ("plain", "libz", "1.2.0"), day=9)                           # request 4
+        scan(c, "d1", ("plain", "libz", "1.0.0"), day=5)                           # request 5: late
+        return c
+
+    def test_known_cuts_at_the_first_request_after_that_day(self):
+        c = self.build()
+        # what is known after day 6: the day 9 scan had not arrived, and the exposure holds through day 7
+        self.assertEqual([r[0] for r in listed(c, "?as_of=7&known=7")[1]], ["d1"])
+        self.assertEqual([r[0] for r in listed(c, "?as_of=7")[1]], ["d1"])
+        self.assertEqual([r[0] for r in listed(c, "?as_of=10&known=10")[1]], [])
+        # day 5 as known after day 6 (before the late scan, which has day 5 and is the last request)
+        self.assertEqual(listed(c, "?as_of=5&known=6")[1][0][6], True)
+        self.assertEqual(listed(c, "?as_of=2&known=2")[1][0][3], 2)
+
+    def test_known_ignores_requests_accepted_after_a_later_day_arrived(self):
+        c = setup()
+        advisory(c, "A1", "plain", "libz", "1.2.0", severity=95, day=1)
+        scan(c, "d1", ("plain", "libz", "1.0.0"), day=2)
+        c.post("/releases", "feed", {"package": "other", "version": "1.0.0", "day": 10})   # a request of day 10
+        scan(c, "d1", ("plain", "libz", "1.2.0"), day=4)                                   # accepted after it: late
+        self.assertEqual([r[0] for r in listed(c, "?as_of=5&known=5")[1]], ["d1"])         # cut before the day 10 request
+        self.assertEqual([r[0] for r in listed(c, "?as_of=5&known=10")[1]], [])
+        self.assertEqual(c.call("GET", "/summary?as_of=5&known=5", "ops")[1]["open_exposures"], 1)
+        self.assertEqual(c.call("GET", "/summary?as_of=5&known=10", "ops")[1]["open_exposures"], 0)
+        self.assertEqual(c.call("GET", "/summary?as_of=5&known=5", "ops")[1]["risk"], 3 * 95)
+
+    def test_known_validation(self):
+        c = self.build()
+        for query in ("known=7", "as_of=5&known=4", "as_of=5&known=10", "as_of=5&known=x", "as_of=5&known=",
+                      "as_of=5&known=-1", "as_of=5&known=05", "as_of=5&known=7&known=8", "as_of=5&known=%d" % 10 ** 30,
+                      "known=5&as_of=x"):
+            for path in ("/exposures", "/summary"):
+                self.assertEqual(c.call("GET", "%s?%s" % (path, query), "ops")[0], 422, (path, query))
+        self.assertEqual(c.call("GET", "/exposures?as_of=5&known=9", "ops")[0], 200)
+        self.assertEqual(c.call("GET", "/exposures?limit=0&as_of=x&known=y", "ops")[0], 422)
+        self.assertEqual(c.call("GET", "/exposures?as_of=5&known=7&deployment_id=zz", "ops")[0], 404)
+        self.assertEqual(c.call("GET", "/exposures?as_of=5&known=7&ecosystem=wren", "tt1")[0], 200)
+
+    def test_known_survives_restart_and_export(self):
+        c = self.build()
+        reads = ["/exposures?as_of=%d&known=%d" % (a, k) for k in range(2, 10) for a in range(0, k + 1, 3)] + \
+                ["/summary?as_of=%d&known=%d" % (a, k) for k in range(2, 10) for a in range(0, k + 1, 3)]
+        before = [c.call("GET", r, "ops") for r in reads]
+        c.open()
+        self.assertEqual([c.call("GET", r, "ops") for r in reads], before)
+        _, doc = c.call("GET", "/_test/export")
+        other = Client()
+        self.assertEqual(other.call("POST", "/_test/import", body=doc)[0], 204)
+        self.assertEqual([other.call("GET", r, "ops") for r in reads], before)
+        self.assertEqual(other.call("GET", "/_test/export"), (200, doc))
+        bad = copy.deepcopy(doc)
+        bad["history"]["log_days"] = [0] + bad["history"]["log_days"][1:-1] + [bad["history"]["log_days"][-1] + 1]
+        self.assertEqual(Client().call("POST", "/_test/import", body=bad)[0], 422)
+
+
+class AcceptanceTest(unittest.TestCase):
+    def build(self):
+        c = setup()
+        advisory(c, "A1", "plain", "libz", "1.2.0", severity=95, day=1)     # fix in 7 days
+        scan(c, "d1", ("plain", "libz", "1.0.0"), day=1)
+        return c
+
+    def test_an_accepted_exposure_is_not_overdue_and_weighs_nothing(self):
+        c = self.build()
+        status, body = c.post("/acceptances", "tt1", {"deployment_id": "d1", "advisory_id": "A1", "until": 12, "day": 3})
+        self.assertEqual((status, body), (201, {"acceptance": {"deployment_id": "d1", "advisory_id": "A1", "from": 3, "until": 12}}))
+        c.post("/releases", "feed", {"package": "other", "version": "1.0.0", "day": 10})
+        row = listed(c)[1][0]
+        self.assertEqual((row[5], row[7], row[4]), (False, 12, 8))         # day 10 > fix_by 8 but accepted
+        self.assertEqual(c.call("GET", "/summary", "ops")[1], {"day": 10, "open_exposures": 1, "overdue": 0,
+                                                               "exploited_open": 0, "risk": 0})
+        c.post("/releases", "feed", {"package": "other", "version": "1.1.0", "day": 13})
+        self.assertEqual(listed(c)[1][0][5:8], (True, False, None))
+        self.assertEqual(c.call("GET", "/summary", "ops")[1]["risk"], 3 * 95 * 5)
+        self.assertEqual(listed(c, "?as_of=2")[1][0][7], None)                # not yet accepted then
+        self.assertEqual(listed(c, "?as_of=9")[1][0][5:8], (False, False, 12))
+        self.assertEqual(c.call("GET", "/summary?as_of=9", "ops")[1]["risk"], 0)
+        self.assertEqual(c.call("GET", "/summary?as_of=2", "ops")[1]["risk"], 3 * 95)
+
+    def test_validation_and_who_may_accept(self):
+        c = self.build()
+        ok = {"deployment_id": "d1", "advisory_id": "A1", "until": 12, "day": 3}
+        self.assertEqual(c.post("/acceptances", "tt2", ok)[1]["error"]["code"], "not_found")
+        self.assertEqual(c.post("/acceptances", "ops", {**ok, "deployment_id": "zz"})[0], 404)
+        self.assertEqual(c.post("/acceptances", "ops", {**ok, "advisory_id": "ZZ"})[1]["error"]["code"], "not_exposed")
+        self.assertEqual(c.post("/acceptances", "ops", {**ok, "deployment_id": "d2"})[1]["error"]["code"], "not_exposed")
+        self.assertEqual(c.post("/acceptances", "feed", ok)[0], 403)
+        for bad in ({**ok, "until": 2}, {**ok, "until": "x"}, {**ok, "extra": 1}, {"day": 3}, {**ok, "day": -1}):
+            self.assertEqual(c.post("/acceptances", "ops", bad)[0], 422, bad)
+        self.assertEqual(c.post("/acceptances", "ops", ok, key="a")[0], 201)
+        self.assertEqual(c.post("/acceptances", "ops", ok, key="a"), c.post("/acceptances", "ops", ok, key="a"))
+        self.assertEqual(c.post("/acceptances", "ops", {**ok, "until": 20}, key="b")[0], 201)
+        self.assertEqual(listed(c)[1][0][7], 20)                             # the highest until covering the day
+
+    def test_the_planner_leaves_accepted_exposures_alone(self):
+        c = self.build()
+        release(c, "plain", "libz", "2.0.0")
+        c.post("/acceptances", "ops", {"deployment_id": "d1", "advisory_id": "A1", "until": 9, "day": 2})
+        _, plan = c.post("/plans", "ops", {"day": 7, "slots": 3})       # day 7 % 7 = 0 is in d1's windows [0, 3]
+        self.assertEqual(plan["plan"]["upgrades"], [])
+        _, plan = c.post("/plans", "ops", {"day": 14, "slots": 3})
+        self.assertEqual(len(plan["plan"]["upgrades"]), 1)               # no longer accepted on day 14
+
+
+class ImportTest(unittest.TestCase):
+    SCRIPT = """
+import json, sys
+sys.path.insert(0, %r)
+from tests.harness import Client
+from tests.test_stage2 import fresh, release, advisory, scan
+c = fresh()
+release(c, "plain", "libz", "1.0.0", "1.1.0")
+advisory(c, "A1", "plain", "libz", "1.1.0", severity=80, day=1)
+scan(c, "d1", ("plain", "libz", "1.0.0"), day=1)
+scan(c, "d1", ("plain", "libz", "1.1.0"), day=4)
+scan(c, "d2", ("plain", "libz", "1.0.0"), day=5)
+first = c.post("/plans", "ops", {"day": 6, "slots": 2}, key="plan6")
+print(json.dumps({"export": c.call("GET", "/_test/export")[1], "plan": first}))
+"""
+
+    @unittest.skipUnless(os.path.isdir(STAGE_3), "stage-3 sources not present")
+    def test_a_stage_three_export_continues_here(self):
+        out = subprocess.run([sys.executable, "-c", self.SCRIPT % os.path.abspath(STAGE_3)], capture_output=True,
+                             text=True, cwd=STAGE_3, check=True).stdout
+        made = json.loads(out)
+        c = Client()
+        self.assertEqual(c.call("POST", "/_test/import", body=made["export"])[0], 204)
+        self.assertEqual(c.post("/plans", "ops", {"day": 6, "slots": 2}, key="plan6"), (201, made["plan"][1]))
+        self.assertEqual(scan(c, "d1", ("plain", "libz", "1.0.0"), day=5)[1]["error"]["code"], "stale_time")
+        self.assertEqual(scan(c, "d1", ("plain", "libz", "1.0.0"), day=6)[0], 200)
+        for query in ("as_of=3&known=5", "as_of=3&known=6"):
+            self.assertEqual(c.call("GET", "/exposures?" + query, "ops")[0], 422 if query.endswith("5") else 200)
+        _, past = c.call("GET", "/exposures?as_of=3", "ops")
+        self.assertEqual([(e["deployment_id"], e["opened_day"], e["accepted_until"]) for e in past["exposures"]],
+                         [("d1", 1, None)])                       # stage 3's history is read back
+        self.assertEqual(c.call("GET", "/summary?as_of=6&known=6", "ops")[0], 200)
+        _, mine = c.call("GET", "/_test/export")
+        self.assertEqual(Client().call("POST", "/_test/import", body=mine)[0], 204)
+        tampered = json.loads(out)["export"]
+        tampered["history"]["closed"] = []
+        self.assertEqual(c.call("POST", "/_test/import", body=tampered)[0], 422)
+
+
+if __name__ == "__main__":
+    unittest.main()

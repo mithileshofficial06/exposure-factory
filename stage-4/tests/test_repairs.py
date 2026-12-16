@@ -97,7 +97,11 @@ class FuzzTest(unittest.TestCase):
             "/advisories": ("feed", {"advisory_id": "A9", "package": "libz", "severity": 5,
                                      "ranges": [{"introduced": "1.0.0", "fixed": None}],
                                      "likelihood": 5, "day": 1}),
-            "/advisories/A1/exploited": ("feed", {"day": 2}),
+            "/advisories/A1/exploited": ("feed", {"day": 2, "since": 1}),
+            "/advisories/A1/amendments": ("feed", {"day": 2, "ranges": [{"introduced": "1.0.0", "fixed": None}],
+                                                   "severity": 40}),
+            "/advisories/A1/withdrawal": ("feed", {"day": 3}),
+            "/acceptances": ("ops", {"deployment_id": "d1", "advisory_id": "A1", "until": 9, "day": 2}),
             "/deployments/d1/scans": ("scan", {"day": 2, "packages": [
                 {"ecosystem": "plain", "package": "libz", "version": "1.0.0"}]}),
             "/deployments/d1/changes": ("ops", {"day": 2, "criticality": 2, "windows": [1]}),
@@ -145,7 +149,8 @@ class FuzzTest(unittest.TestCase):
             self.assertIn(self.c.call("GET", "/exposures?" + query, "ops")[0], (200, 422))
         for query in ("after=%s" % w for w in ("a/b/c", "/", "a/", "/b", "%00/x", "d1/A1", "ü/ü")):
             self.assertNotEqual(self.c.call("GET", "/exposures?" + query, "ops")[0], 500, query)
-        for query in ("as_of=", "as_of=%00", "as_of=[]", "as_of=1&as_of=", "as_of=" + "9" * 5000, "as_of=1%202",
+        for query in ("as_of=1&known=", "as_of=1&known=%00", "known=1", "as_of=0&known=" + "9" * 5000, "as_of=1&known=[]",
+                      "as_of=1&known=1&known=2", "as_of=0&known=٣", "as_of=", "as_of=%00", "as_of=[]", "as_of=1&as_of=", "as_of=" + "9" * 5000, "as_of=1%202",
                       "as_of=٣", "limit=1&after=d1/A1&as_of=-0", "ecosystem=", "ecosystem=wren&ecosystem=heron", "ecosystem=%00", "deployment_id=", "deployment_id=d1&deployment_id=d2", "limit=1&limit=2", "x=y"):
             self.assertNotEqual(self.c.call("GET", "/exposures?" + query, "ops")[0], 500, query)
             for path in ("/summary?", "/deployments/d1?"):

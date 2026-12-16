@@ -336,7 +336,7 @@ def _open_facts(state):
     """Facts for the exposures that hold now, as of the baseline request."""
     for dep_id, exposures in state.exposures.items():
         for adv_id, (opened, _) in exposures.items():
-            if opened > state.history_floor:
+            if opened > state.day:
                 raise ValueError("an exposure opened after the document's day")
             state.facts.setdefault(dep_id, {}).setdefault(adv_id, []).append([opened, None, 0, None])
             state.fact_rev[dep_id] = state.fact_rev.get(dep_id, 0) + 1

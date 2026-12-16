@@ -1,8 +1,8 @@
-# Exposure service - stage 3
+# Exposure service - stage 4
 
 Build and start (port 8080 here; any port works through `PORT`):
 
-    docker build -t exposure-s3 . && docker run --rm -e PORT=8080 -p 8080:8080 -v exposure-data:/data exposure-s3
+    docker build -t exposure-s4 . && docker run --rm -e PORT=8080 -p 8080:8080 -v exposure-data:/data exposure-s4
 
 State lives in `/data` (an append-only journal fsync'd before each response); keep that
 directory across container restarts. Standard library only, so the image needs no network at run time.
@@ -33,7 +33,18 @@ Tests: `python -m unittest discover -s tests -t .` (the browser tests need Playw
   Yanked releases and frozen deployments are never used.
 - Freezes: an unknown deployment (or another team's) is `404` after the stale-day check, like an
   unknown team for `POST /tokens`.
-- `POST /_test/import` takes stage-1 and stage-2 exports (their own seals are verified) and stage-3 exports.
+- Revisions and late scans: every derived fact (an exposure's stretch of days) is kept with the number of the
+  accepted request that made it true and the one that ended it, so a late scan rewrites history by replacing
+  the facts of one deployment, and `known` is a cut of that numbering (the first accepted request with a day
+  after `known`) found by bisection, never a replay. `fix_by` is `opened_day` plus the window of the severity the
+  advisory had on the day read (as known at the cut). An accepted exposure stays listed and counted open but
+  is not overdue and weighs nothing; an acceptance covers any exposure of its deployment and advisory.
+- A scan may be dated up to 14 days before the highest accepted day (after an import, not before the day of the
+  document); every other request must not be dated before the highest accepted day. `known` is a day from
+  `as_of` (and from the imported document's day) to the highest accepted day, checked after `as_of`.
+- Checks after the repeated key and `stale_time`: `withdrawn`, `already_exploited`, `before_publication`
+  (in that order) for a flag; `not_found` then `not_exposed` for an acceptance.
+- `POST /_test/import` takes stage-1, stage-2 and stage-3 exports (their own seals are verified) and stage-4 exports.
 - Unknown paths are `404 not_found`, wrong methods `405`.
 - The server turns the cyclic garbage collector's oldest generation off after start-up: the state is large and
   a full collection would stall a request; requests leave no long-lived cycles.
