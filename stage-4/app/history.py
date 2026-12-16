@@ -255,13 +255,12 @@ class History:
                         intervals.setdefault(adv_id, []).append((begin, day))
         for adv_id, begin in started.items():
             intervals.setdefault(adv_id, []).append((begin, None))
-        first_scan = dep["scan_log"][0][0] if dep["scan_log"] else None
         for adv_id, start, end in self.baseline_closed.get(dep_id, ()):
             spans = intervals.setdefault(adv_id, [])
             for index, (a, b) in enumerate(spans):
-                overlaps = a < end and start < (b if b is not None else float("inf"))
-                continues = a == first_scan and start < a <= end      # the history we hold begins inside the stretch
-                if overlaps or continues:
+                # the same exposure only if the stretch we computed overlaps the imported one: one that opens
+                # on the day the imported one closed (or later) is a new exposure
+                if a < end and start < (b if b is not None else float("inf")):
                     spans[index] = (min(a, start), b)       # the imported stretch began earlier: keep its opened day
                     break
             else:

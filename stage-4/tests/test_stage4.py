@@ -511,6 +511,105 @@ class ClosedBeforeTheLateScanTest(unittest.TestCase):
             self.assertEqual({(r[0], r[1]): r[3] for r in listed(c, "?as_of=9")[1]}[("d1", "A1")], 1, route)
 
 
+REOPEN = """
+import json, sys
+sys.path.insert(0, %r)
+from tests.harness import Client
+c = Client()
+incoming = sys.stdin.read()
+import itertools
+COUNT = itertools.count(1000 if incoming.strip() else 0)
+def scan(dep, day, *packages):
+    c.post("/deployments/%%s/scans" %% dep, "scan", {"day": day, "packages": [
+        {"package": p, "version": v} for p, v in packages]}, key="s%%s-%%d-%%d" %% (dep, day, next(COUNT)))
+if incoming.strip():
+    assert c.call("POST", "/_test/import", body=json.loads(incoming))[0] == 204
+else:
+    c.reset({"teams": [{"team_id": "t1", "token": "tt1"}],
+             "deployments": [{"deployment_id": "d%%d" %% i, "team_id": "t1", "criticality": 3, "windows": [0, 3]}
+                             for i in (1, 2)], "feed_token": "feed", "scanner_token": "scan", "ops_token": "ops"})
+    for v in ("1.0.0", "1.1.0"):
+        c.post("/releases", "feed", {"package": "libz", "version": v, "day": 0}, key="rel" + v)
+    c.post("/releases", "feed", {"package": "side", "version": "1.0.0", "day": 0}, key="side")
+    c.post("/advisories", "feed", {"advisory_id": "A1", "package": "libz", "severity": 95, "likelihood": 5, "day": 0,
+           "ranges": [{"introduced": None, "fixed": "1.1.0"}]}, key="adv")
+    scan("d1", 1, ("libz", "1.0.0")); scan("d2", 1, ("libz", "1.0.0"))
+    scan("d1", 5, ("libz", "1.0.0"), ("side", "1.0.0"))
+    if not STEPS_HERE:
+        c.post("/releases", "feed", {"package": "later", "version": "1.0.0", "day": 5}, key="later5")
+if STEPS_HERE:
+    for day, version in STEPS:
+        scan("d1", day, ("libz", version), ("side", "1.0.0"))
+    c.post("/releases", "feed", {"package": "later7", "version": "1.0.0", "day": 7}, key="later7")
+print(json.dumps(c.call("GET", "/_test/export")[1]))
+"""
+
+
+def hop(stage, document, steps, steps_here):
+    folder = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", stage))
+    if not os.path.isdir(folder):
+        raise unittest.SkipTest("%s sources not present" % stage)
+    header = "STEPS = %r; STEPS_HERE = %r; " % (steps, steps_here)
+    out = subprocess.run([sys.executable, "-c", header + REOPEN % folder], input=json.dumps(document) if document else "",
+                         capture_output=True, text=True, cwd=folder, check=True).stdout
+    return json.loads(out)
+
+
+class ReopenedExposureTest(unittest.TestCase):
+    """What the imported document says about an exposure that closed and opened again stays what it says
+    through a late scan that has the history worked out again: a stretch that opens on the day the
+    earlier one closed, or later, is a new exposure."""
+    CASES = {
+        "same day": ([(5, "1.1.0"), (5, "1.0.0")], 5),
+        "next day": ([(5, "1.1.0"), (6, "1.0.0")], 6),
+        "two reopenings": ([(5, "1.1.0"), (5, "1.0.0"), (6, "1.1.0"), (7, "1.0.0")], 7),
+        "closed and left closed": ([(5, "1.1.0")], None),
+    }
+    ROUTES = (("stage-1", "stage-3"), ("stage-2", "stage-3"), ("stage-3",))
+
+    def test_the_reopened_exposure_stays_new(self):
+        for name, (steps, reopened) in self.CASES.items():
+            for route in self.ROUTES:
+                label = (name, route)
+                document = None
+                for position, stage in enumerate(route):
+                    last = position == len(route) - 1
+                    document = hop(stage, document, steps, last)
+                c = Client()
+                self.assertEqual(c.call("POST", "/_test/import", body=document)[0], 204, label)
+                c.post("/releases", "feed", {"package": "later", "version": "2.0.0", "day": 10})
+
+                def reads():
+                    out = {}
+                    first = 4 if route == ("stage-3",) else 5          # a stage-1/2 backup has no history before its day
+                    for query in ("", "?as_of=%d" % first, "?as_of=5", "?as_of=6", "?as_of=7", "?as_of=7&known=7",
+                                  "?as_of=5&known=7"):
+                        out[query] = {(r[0], r[1]): (r[3], r[4]) for r in listed(c, query)[1]}
+                    for query in ("", "?as_of=%d" % first, "?as_of=7", "?as_of=7&known=7"):
+                        out["s" + query] = c.call("GET", "/summary" + query, "ops")[1]
+                    return out
+                before = reads()
+                if route == ("stage-3",):
+                    self.assertEqual(before["?as_of=4"][("d1", "A1")], (1, 8), label)
+                if reopened is None:
+                    self.assertNotIn(("d1", "A1"), before[""], label)
+                else:
+                    self.assertEqual(before[""][("d1", "A1")], (reopened, reopened + 7), label)
+                    self.assertEqual(before["?as_of=7"][("d1", "A1")], (reopened, reopened + 7), label)
+                self.assertEqual(before[""][("d2", "A1")], (1, 8), label)
+                late = c.post("/deployments/d1/scans", "scan", {"day": 7, "packages": [
+                    {"package": "libz", "version": steps[-1][1]}]})
+                self.assertEqual(late[0], 200, label)
+                self.assertEqual(reads(), before, label)
+                again = Client()
+                self.assertEqual(again.call("POST", "/_test/import", body=c.call("GET", "/_test/export")[1])[0], 204, label)
+                c = again
+                self.assertEqual(reads(), before, label)
+                self.assertEqual(c.post("/deployments/d1/scans", "scan", {"day": 7, "packages": [
+                    {"package": "libz", "version": steps[-1][1]}, {"package": "side", "version": "1.0.0"}]}, key="redo")[0], 200)
+                self.assertEqual(reads(), before, label)
+
+
 class ImportTest(unittest.TestCase):
     SCRIPT = """
 import json, sys
