@@ -65,5 +65,59 @@ def timeline(send):
     print("PASS timeline, fix-by, cutoff triggered by a plan, late scan and flag, acceptance and withdrawal")
 
 
+def cutoffs(send):
+    day = 12
+    cases = [
+        ("/releases", "feed", 201, {"package": "clock", "version": "1.0.0"}),
+        ("/advisories", "feed", 201,
+         {"package": "clock", "advisory_id": "b", "severity": 90, "likelihood": 30,
+          "ranges": [{"introduced": None, "fixed": None}]}),
+        ("/advisories/a/amendments", "feed", 200, {"severity": 40}),
+        ("/advisories/a/withdrawal", "feed", 200, {}),
+        ("/advisories/a/exploited", "feed", 200, {}),
+        ("/deployments/d1/scans", "scan", 200, {"packages": []}),
+        ("/deployments/d1/changes", "ops", 200, {"criticality": 2}),
+        ("/plans", "ops", 201, {"slots": 0}),
+        ("/tokens", "ops", 200, {"team_id": "a", "role": "team", "token": "rotated"}),
+        ("/yanks", "feed", 200, {"package": "lib", "version": "1.0.0"}),
+        ("/freezes", "team-a", 201, {"deployment_id": "d1", "from": day, "until": day}),
+        ("/acceptances", "team-a", 201, {"deployment_id": "d1", "advisory_id": "a", "until": day}),
+    ]
+    for path, role, status, body in cases:
+        send("/_test/reset", CFG, want=204)
+        release(send, None, "lib", "1.0.0", "initial")
+        ranges(send, None, "lib", "a", "2.0.0", 1)
+        send("/deployments/d1/scans", {"day": 1, "packages": [{"package": "lib", "version": "1.0.0"}]},
+             "scan", "initial-scan")
+        send(path, dict(body, day=day), role, "advance", status)
+        release(send, None, "lib", "1.0.0", "refused-future", day=13, want=409)
+        send("/deployments/d1/scans", {"day": 5, "packages": []}, "scan", "late")
+        older = send("/summary?as_of=5&known=11", token="ops")
+        exact = send("/summary?as_of=5&known=12", token="ops")
+        assert older["open_exposures"] == 1 and exact["open_exposures"] == 0, (path, older, exact)
+    print(f"PASS all {len(cases)} accepted write kinds establish the known cutoff")
+
+
+def range_amendments(send):
+    send("/_test/reset", CFG, want=204)
+    release(send, "wren", "lib", "1.0.0", "initial")
+    ranges(send, "wren", "lib", "a", "2.0.0", 1)
+    send("/deployments/d1/scans",
+         {"day": 1, "packages": [{"ecosystem": "wren", "package": "lib", "version": "1.0.0+scan"}]},
+         "scan", "initial-scan")
+    path = "/advisories/a/amendments"
+    send(path, {"day": 4, "ranges": [{"introduced": "2.0.0", "fixed": None}]}, "feed", "exclude")
+    assert send("/exposures", token="ops")["exposures"] == []
+    send(path, {"day": 4, "ranges": [{"introduced": None, "fixed": "2.0.0"}]}, "feed", "include")
+    first = send("/exposures?as_of=3&known=4", token="ops")["exposures"][0]
+    reopened = send("/exposures?as_of=4&known=4", token="ops")["exposures"][0]
+    assert (first["opened_day"], first["fix_by"]) == (1, 8)
+    assert (reopened["opened_day"], reopened["fix_by"], reopened["version"]) == (4, 11, "1.0.0+scan")
+    print("PASS same-day range amendments close and reopen an exposure")
+
+
 if __name__ == "__main__":
-    timeline(client(8080))
+    send = client(8080)
+    timeline(send)
+    cutoffs(send)
+    range_amendments(send)

@@ -10,7 +10,7 @@ from world_adapter import Adapter
 
 def baseline(state, day, slots):
     available = {}
-    for dep_id, exps in state.exposures.items():
+    for dep_id in state.exposures:
         dep = state.deployments[dep_id]
         if day % 7 in dep["windows"] and not any(lo <= day <= hi for lo, hi in dep["freezes"]):
             available[dep_id] = dep["packages"]

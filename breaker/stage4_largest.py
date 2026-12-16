@@ -5,7 +5,7 @@ from http.client import HTTPConnection
 import json
 from socket import IPPROTO_TCP, TCP_NODELAY
 import sys
-from time import perf_counter
+from time import perf_counter, sleep
 from types import ModuleType
 from urllib.parse import urlencode
 
@@ -13,7 +13,15 @@ from urllib.parse import urlencode
 class Loopback:
     def __init__(self):
         self.conn = HTTPConnection("127.0.0.1", 8080, timeout=120)
-        self.conn.connect()
+        deadline = perf_counter() + 60
+        while True:
+            try:
+                self.conn.connect()
+                break
+            except ConnectionRefusedError:
+                if perf_counter() >= deadline:
+                    raise
+                sleep(0.2)
         self.conn.sock.setsockopt(IPPROTO_TCP, TCP_NODELAY, 1)
         self.calls = 0
         self.slowest = (0.0, "")

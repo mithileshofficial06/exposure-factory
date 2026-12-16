@@ -17,6 +17,7 @@ MUTATIONS = (
      "                overdue += self.day > fix_by\n                continue\n            if self.day > fix_by:"),
 )
 
+
 def run(product, exam):
     found = 0
     for label, source, old, new in MUTATIONS:
