@@ -44,6 +44,7 @@ class History:
         self.facts_json = {}         # dep_id -> (fact revision, the facts as canonical text), for exports
         self.accepts = {}            # (dep_id, advisory_id) -> [(from, until, seq)]
         self.accepted_by_dep = {}    # dep_id -> {advisory_id}
+        self.baseline_open = {}      # dep_id -> {advisory_id -> opened day} of exposures open at an import
         self.known_floor = 0         # `known` may not be earlier than this (an import has no earlier requests)
         self.late_floor = 0          # a scan may not be dated earlier than this (after an import)
         self._past_via = {}
@@ -218,7 +219,8 @@ class History:
         """Replay every scan of the deployment and every version of the advisories on the packages it
         ever ran, in the order of moments, and bring the facts in line with the result."""
         dep, seq = self.deployments[dep_id], self.seq
-        events, packages_ever = [], set()
+        inherited = self.baseline_open.get(dep_id, {})   # exposures an imported document says were open already
+        events, packages_ever = [], {self.advisories[a]["package"] for a in inherited}
         for day, scan_seq, packages, _ in dep["scan_log"]:
             events.append((day, scan_seq, 0, packages))
             packages_ever.update(packages)
@@ -227,15 +229,19 @@ class History:
                 for version in self.advisories[adv_id]["versions"]:
                     events.append((version[1], version[0], 1, (adv_id, version)))
         events.sort(key=lambda event: event[:2])
-        running, cover, started, intervals = {}, {}, {}, {}
+        running, cover, started, intervals = None, {}, dict(inherited), {}
         for day, _, kind, payload in events:
             if kind == 0:
-                touched = {a for p in set(running) | set(payload) for a in self.advisories_by_package.get(p, ())}
+                touched = {a for p in set(running or ()) | set(payload) for a in self.advisories_by_package.get(p, ())}
+                if running is None:       # the first scan we know of: it speaks for the exposures inherited before it
+                    touched |= set(inherited)
                 running = payload
             else:
                 adv_id, version = payload
                 cover[adv_id] = None if version[5] else version[2]
                 touched = {adv_id}
+            if running is None:           # nothing is known of what ran before the first scan
+                continue
             for adv_id in touched:
                 ranges = cover.get(adv_id)
                 installed = running.get(self.advisories[adv_id]["package"])

@@ -117,6 +117,7 @@ def export_steps(state):
         ("known_floor", lambda: [canonical(state.known_floor)]),
         ("late_floor", lambda: [canonical(state.late_floor)]),
         ("log_days", lambda: [canonical(state.log_days)]),
+        ("baseline_open", lambda: [canonical(state.baseline_open)]),
         ("scans", lambda: _scans_chunks(state)),
         ("changes", lambda: [canonical({d: [{"day": day, "seq": seq, "criticality": crit, "windows": windows}
                                             for day, seq, crit, windows in state.deployments[d]["change_log"]]
@@ -387,6 +388,10 @@ def _baseline_history(state):
         if dep["last_scan_day"] is not None:
             state.log_scan(dep, dep["last_scan_day"])
     _open_facts(state)
+    # the document does not hold the scans that came before its last one: what it says was open stays
+    # open from the day it says, when a late scan has the history worked out again
+    for dep_id, exposures in state.exposures.items():
+        state.baseline_open[dep_id] = {adv_id: opened for adv_id, (opened, _) in exposures.items()}
 
 
 def _load_old_history(state, history):
@@ -413,8 +418,15 @@ def _load_old_history(state, history):
 
 
 def _load_history(state, history):
-    schema.obj(history, ("floor", "known_floor", "late_floor", "log_days", "scans", "changes", "facts",
-                         "acceptances"))
+    schema.obj(history, ("floor", "known_floor", "late_floor", "log_days", "baseline_open", "scans", "changes",
+                         "facts", "acceptances"))
+    if not isinstance(history["baseline_open"], dict):
+        raise ValueError("baseline_open is an object")
+    for dep_id, opened in history["baseline_open"].items():
+        if dep_id not in state.deployments or not isinstance(opened, dict) or any(
+                a not in state.advisories or type(d) is not int or d < 0 for a, d in opened.items()):
+            raise ValueError("baseline_open is not valid")
+        state.baseline_open[dep_id] = dict(opened)
     state.history_floor = schema.day(history["floor"])
     state.known_floor = schema.day(history["known_floor"])
     state.late_floor = schema.day(history["late_floor"])

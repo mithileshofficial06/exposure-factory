@@ -276,6 +276,121 @@ class AcceptanceTest(unittest.TestCase):
         self.assertEqual(len(plan["plan"]["upgrades"]), 1)               # no longer accepted on day 14
 
 
+LEGACY = """
+import json, sys
+sys.path.insert(0, %r)
+from tests.harness import Client
+c = Client()
+c.reset()
+for v in ("1.0.0", "1.1.0"):
+    c.post("/releases", "feed", {"package": "libz", "version": v, "day": 0}, key="rel" + v)
+c.post("/releases", "feed", {"package": "side", "version": "1.0.0", "day": 0}, key="side")
+c.post("/advisories", "feed", {"advisory_id": "A1", "package": "libz", "severity": 95, "likelihood": 5, "day": 0,
+       "ranges": [{"introduced": None, "fixed": "1.1.0"}]}, key="adv")
+c.post("/advisories", "feed", {"advisory_id": "A2", "package": "libz", "severity": 50, "likelihood": 5, "day": 0,
+       "ranges": [{"introduced": None, "fixed": "1.0.0"}]}, key="adv2")
+def scan(day, *packages, dep="d1"):
+    c.post("/deployments/%%s/scans" %% dep, "scan", {"day": day, "packages": [
+        {"package": p, "version": v} for p, v in packages]}, key="s%%d%%s" %% (day, dep))
+scan(1, ("libz", "1.0.0"))
+scan(3, ("libz", "1.0.0"), ("side", "1.0.0"))
+c.post("/releases", "feed", {"package": "later", "version": "1.0.0", "day": 5}, key="later")
+print(json.dumps(c.call("GET", "/_test/export")[1]))
+"""
+
+
+def legacy_export(stage):
+    folder = os.path.join(os.path.dirname(__file__), "..", "..", stage)
+    if not os.path.isdir(folder):
+        return None
+    return json.loads(subprocess.run([sys.executable, "-c", LEGACY % os.path.abspath(folder)], capture_output=True,
+                                     text=True, cwd=folder, check=True).stdout)
+
+
+class ImportedHistoryTest(unittest.TestCase):
+    """A late scan rebuilds a deployment's history; what an imported document says was open stays open
+    from the day the document says (the old service's scans before the export are not in the document)."""
+
+    def check(self, stage):
+        document = legacy_export(stage)
+        if document is None:
+            self.skipTest("%s sources not present" % stage)
+        c = Client()
+        self.assertEqual(c.call("POST", "/_test/import", body=document)[0], 204)
+        self.assertEqual(c.post("/releases", "feed", {"package": "later", "version": "2.0.0", "day": 6})[0], 201)
+        self.assertIn(("d1", "A1", 1, 8), [(r[0], r[1], r[3], r[4]) for r in listed(c)[1]])
+        self.assertEqual(c.post("/deployments/d1/scans", "scan", {"day": 5, "packages": [
+            {"package": "libz", "version": "1.0.0"}]})[0], 200)               # late: the sidecar is gone
+        for query in ("", "?as_of=5", "?as_of=6", "?as_of=6&known=6"):
+            got = [(r[0], r[1], r[3], r[4]) for r in listed(c, query)[1]]
+            self.assertIn(("d1", "A1", 1, 8), got, (stage, query))
+        self.assertEqual(c.call("GET", "/deployments/d1?as_of=5", "ops")[1]["deployment"]["last_scan_day"], 5)
+        self.assertEqual(c.call("GET", "/deployments/d1", "ops")[1]["deployment"]["last_scan_day"], 5)
+        self.assertEqual(c.post("/deployments/d1/scans", "scan", {"day": 4, "packages": []})[1]["error"]["code"],
+                         "stale_time")
+        # the exposure goes on through another late scan and an export of its own
+        self.assertEqual(c.post("/deployments/d1/scans", "scan", {"day": 6, "packages": [
+            {"package": "libz", "version": "1.0.0"}, {"package": "side", "version": "1.0.0"}]})[0], 200)
+        self.assertIn(("d1", "A1", 1, 8), [(r[0], r[1], r[3], r[4]) for r in listed(c)[1]])
+        mine = c.call("GET", "/_test/export")[1]
+        again = Client()
+        self.assertEqual(again.call("POST", "/_test/import", body=mine)[0], 204)
+        self.assertEqual(again.post("/deployments/d1/scans", "scan", {"day": 6, "packages": [
+            {"package": "libz", "version": "1.1.0"}]})[0], 200)                    # fixes it on day 6
+        self.assertEqual([(r[1]) for r in listed(again)[1]], [])
+        self.assertIn(("d1", "A1", 1, 8), [(r[0], r[1], r[3], r[4]) for r in listed(again, "?as_of=5")[1]])
+        c.open()
+        self.assertEqual([(r[0], r[1], r[3], r[4]) for r in listed(c, "?as_of=5")[1]][0], ("d1", "A1", 1, 8))
+
+    def test_a_stage_one_backup(self):
+        self.check("stage-1")
+
+    def test_a_stage_two_backup(self):
+        self.check("stage-2")
+
+    def test_a_stage_three_backup_with_an_exposure_that_closed_before_it(self):
+        folder = os.path.join(os.path.dirname(__file__), "..", "..", "stage-3")
+        if not os.path.isdir(folder):
+            self.skipTest("stage-3 sources not present")
+        script = """
+import json, sys
+sys.path.insert(0, %r)
+from tests.harness import Client
+c = Client()
+c.reset()
+for v in ("1.0.0", "1.1.0"):
+    c.post("/releases", "feed", {"package": "libz", "version": v, "day": 0}, key="rel" + v)
+c.post("/advisories", "feed", {"advisory_id": "A1", "package": "libz", "severity": 95, "likelihood": 5, "day": 0,
+       "ranges": [{"introduced": None, "fixed": "1.1.0"}]}, key="adv")
+def scan(day, version):
+    c.post("/deployments/d1/scans", "scan", {"day": day, "packages": [{"package": "libz", "version": version}]}, key="s%%d" %% day)
+scan(1, "1.0.0"); scan(4, "1.1.0"); scan(6, "1.0.0")
+c.post("/releases", "feed", {"package": "later", "version": "1.0.0", "day": 7}, key="later")
+print(json.dumps(c.call("GET", "/_test/export")[1]))
+""" % os.path.abspath(folder)
+        document = json.loads(subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
+                                             cwd=folder, check=True).stdout)
+        c = Client()
+        self.assertEqual(c.call("POST", "/_test/import", body=document)[0], 204)
+        c.post("/releases", "feed", {"package": "later", "version": "2.0.0", "day": 8})
+        before = {q: listed(c, q)[1] for q in ("", "?as_of=2", "?as_of=5", "?as_of=6", "?as_of=7")}
+        self.assertEqual([(r[3]) for r in before[""]], [6])
+        self.assertEqual([(r[3]) for r in before["?as_of=2"]], [1])
+        self.assertEqual(before["?as_of=5"], [])
+        self.assertEqual(c.post("/deployments/d1/scans", "scan", {"day": 7, "packages": [
+            {"package": "libz", "version": "1.0.0"}]})[0], 200)       # late (the document's day), same as before
+        self.assertEqual({q: listed(c, q)[1] for q in before}, before)
+
+    def test_a_late_scan_before_the_documents_day_is_refused_after_an_import(self):
+        document = legacy_export("stage-2")
+        if document is None:
+            self.skipTest("stage-2 sources not present")
+        c = Client()
+        c.call("POST", "/_test/import", body=document)
+        self.assertEqual(c.post("/deployments/d1/scans", "scan", {"day": 4, "packages": []})[1]["error"]["code"], "stale_time")
+        self.assertEqual(c.post("/deployments/d1/scans", "scan", {"day": 5, "packages": []})[0], 200)
+
+
 class ImportTest(unittest.TestCase):
     SCRIPT = """
 import json, sys
