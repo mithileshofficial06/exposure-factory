@@ -1,4 +1,5 @@
 """In-memory fleet state: deployments, releases, advisories, exposures, plans."""
+import json
 from bisect import bisect_left, bisect_right, insort
 
 from . import schema
@@ -24,6 +25,17 @@ def in_ranges(version, ranges):
         if (low is None or version >= low) and (high is None or version < high):
             return True
     return False
+
+
+def canonical(value):
+    """JSON text with sorted keys and no spaces: what exports are sealed over."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def listed_packages(packages, texts):
+    """[{ecosystem, package, version}] of what a deployment runs, in package order."""
+    return [dict(zip(("ecosystem", "package"), split_key(key)), version=texts[key])
+            for key in sorted(packages, key=sort_key)]
 
 
 def _last_before(log, day):
@@ -61,7 +73,8 @@ class State:
         self.exposures = {}
         self.plans = {}
         self.target_cache = {}
-        self.idempotency = {}
+        self.idempotency = {}        # (caller, key) -> (path, body, status, response)
+        self.idempotency_json = {}   # (caller, key) -> the same record as canonical JSON text, for exports
         self._summary_parts = {}
         self.dep_rev = {}
         self.exploit_rev = 0
@@ -100,7 +113,7 @@ class State:
                 "criticality": schema.criticality(item["criticality"]),
                 "windows": schema.windows(item["windows"]),
                 "packages": {}, "texts": {}, "freezes": [], "last_scan_day": None,
-                "scan_log": [], "change_log": [(0, schema.criticality(item["criticality"]), list(item["windows"]))]}
+                "scan_log": [], "scan_json": [], "change_log": [(0, schema.criticality(item["criticality"]), list(item["windows"]))]}
             state.team_deployments[item["team_id"]].append(dep_id)
         state.deployment_order = sorted(state.deployments)
         for ids in state.team_deployments.values():
@@ -186,7 +199,7 @@ class State:
         dep["packages"] = {name: version for name, (version, _) in packages.items()}
         dep["texts"] = {name: text for name, (_, text) in packages.items()}
         dep["last_scan_day"] = day
-        dep["scan_log"].append((day, dict(dep["packages"]), dict(dep["texts"])))
+        self.log_scan(dep, day)
         self.touch_deployment(dep_id)
         old = self.exposures.get(dep_id, {})
         new = {}
@@ -202,6 +215,18 @@ class State:
             self.exposures[dep_id] = new
         else:
             self.exposures.pop(dep_id, None)
+
+    def log_scan(self, dep, day):
+        """Keep what the deployment runs as of a scan, and that as canonical JSON text for exports."""
+        packages, texts = dict(dep["packages"]), dict(dep["texts"])
+        dep["scan_log"].append((day, packages, texts))
+        dep["scan_json"].append(canonical({"day": day, "packages": listed_packages(packages, texts)}))
+
+    def remember(self, caller, key, path, body, status, response):
+        """Keep the first answer to a request, to repeat it."""
+        self.idempotency[(caller, key)] = (path, body, status, response)
+        self.idempotency_json[(caller, key)] = canonical(
+            {"caller": caller, "key": key, "path": path, "body": body, "status": status, "response": response})
 
     def apply_change(self, dep_id, day, criticality, windows):
         dep = self.deployments[dep_id]

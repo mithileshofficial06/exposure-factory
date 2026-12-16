@@ -14,7 +14,7 @@ import json
 
 from . import schema
 from .errors import invalid
-from .model import ROLES, State, fix_window, in_ranges
+from .model import ROLES, State, canonical, fix_window, in_ranges, listed_packages
 from .packages import sort_key, split_key
 
 FORMAT_1 = "exposure-state-1"
@@ -29,12 +29,17 @@ _SECTIONS = ("format", "day", "reset", "seen_tokens", "scans", "releases", "advi
 
 
 def _seal(doc, format_):
-    canonical = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
-    return hmac.new(_KEYS[format_], canonical, hashlib.sha256).hexdigest()
+    return hmac.new(_KEYS[format_], canonical(doc).encode(), hashlib.sha256).hexdigest()
 
 
 # ---- export ----------------------------------------------------------------
-def dump(state):
+_IDEMPOTENCY, _SCANS = "@@idempotency@@", "@@scans@@"
+
+
+def export(state):
+    """The sealed document as JSON bytes. Its two largest parts, the answers kept for repeated
+    requests and the scans of the past, are kept as canonical text as they happen, so an export
+    is one pass over a small document and a join of texts."""
     doc = {
         "format": FORMAT_3,
         "day": state.day,
@@ -49,36 +54,34 @@ def dump(state):
                       "requires": state.release_requires_text[(package, version)]}
                      for package in sorted(state.releases, key=sort_key)
                      for version in state.releases[package]],
-        "history": _history_section(state),
         "yanks": [_package_record(package, state.release_text[(package, version)])
                   for package, version in sorted(state.yanked, key=lambda y: (sort_key(y[0]), y[1]))],
         "advisories": [state.advisory_view(a) for a in state.advisories.values()],
         "exposures": [{"deployment_id": d, "advisory_id": a, "opened_day": o, "fix_by": f}
                       for d, exps in sorted(state.exposures.items()) for a, (o, f) in sorted(exps.items())],
         "plans": [state.plans[d] for d in sorted(state.plans)],
-        "idempotency": [{"caller": c, "key": k, "path": p, "body": b, "status": s, "response": r}
-                        for (c, k), (p, b, s, r) in state.idempotency.items()],
+        "history": _history_section(state),
+        "idempotency": _IDEMPOTENCY,
     }
-    doc["integrity"] = _seal(doc, FORMAT_3)
-    return doc
+    text = canonical(doc)
+    text = text.replace('"%s"' % _IDEMPOTENCY, "[" + ",".join(state.idempotency_json.values()) + "]", 1)
+    text = text.replace('"%s"' % _SCANS, "{" + ",".join(
+        '%s:[%s]' % (json.dumps(d), ",".join(state.deployments[d]["scan_json"]))
+        for d in sorted(state.deployment_order)) + "}", 1)
+    seal = hmac.new(_KEYS[FORMAT_3], text.encode(), hashlib.sha256).hexdigest()
+    return (text[:-1] + ',"integrity":"%s"}' % seal).encode()
 
 
 def _history_section(state):
     return {
         "floor": state.history_floor,
-        "scans": {d: [{"day": day, "packages": _listed(packages, texts)}
-                      for day, packages, texts in state.deployments[d]["scan_log"]]
-                  for d in state.deployment_order},
+        "scans": _SCANS,
         "changes": {d: [{"day": day, "criticality": crit, "windows": windows}
                         for day, crit, windows in state.deployments[d]["change_log"]]
                     for d in state.deployment_order},
         "closed": [{"deployment_id": d, "advisory_id": a, "opened_day": o, "closed_day": c, "fix_by": f}
                    for d in state.deployment_order for a, o, c, f in state.closed_exposures.get(d, ())],
     }
-
-
-def _listed(packages, texts):
-    return [_package_record(key, texts[key]) for key in sorted(packages, key=sort_key)]
 
 
 def _package_record(package, version_text):
@@ -150,8 +153,7 @@ def _load(doc):
         if not all(isinstance(item[k], str) for k in ("caller", "key", "path")) \
                 or type(item["status"]) is not int:
             raise ValueError("malformed idempotency record")
-        state.idempotency[(item["caller"], item["key"])] = (
-            item["path"], item["body"], item["status"], item["response"])
+        state.remember(item["caller"], item["key"], item["path"], item["body"], item["status"], item["response"])
     return state
 
 
@@ -220,7 +222,7 @@ def _baseline_history(state):
     """A document without history: what runs now is all that is known, from its day on."""
     for dep in state.deployments.values():
         if dep["last_scan_day"] is not None:
-            dep["scan_log"].append((dep["last_scan_day"], dict(dep["packages"]), dict(dep["texts"])))
+            state.log_scan(dep, dep["last_scan_day"])
     for dep_id, exposures in state.exposures.items():
         for adv_id, (opened, fix_by) in exposures.items():
             if opened > state.history_floor:
@@ -233,7 +235,7 @@ def _load_history(state, history):
     if set(history["scans"]) != set(state.deployments) or set(history["changes"]) != set(state.deployments):
         raise ValueError("history names other deployments")
     for dep_id, dep in state.deployments.items():
-        dep["scan_log"] = _scan_log(state, history["scans"][dep_id])
+        dep["scan_log"], dep["scan_json"] = _scan_log(state, history["scans"][dep_id])
         last = dep["scan_log"][-1] if dep["scan_log"] else None
         if (last[0] if last else None) != dep["last_scan_day"] or (last[1] if last else {}) != dep["packages"] \
                 or (last[2] if last else {}) != dep["texts"]:
@@ -253,7 +255,7 @@ def _load_history(state, history):
 
 
 def _scan_log(state, items):
-    log, last = [], 0
+    log, texts_json, last = [], [], 0
     for item in items:
         schema.obj(item, ("day", "packages"))
         day = schema.day(item["day"])
@@ -266,7 +268,8 @@ def _scan_log(state, items):
                 raise ValueError("a past scan names an unreleased version")
             packages[package], texts[package] = version, entry["version"]
         log.append((day, packages, texts))
-    return log
+        texts_json.append(canonical({"day": day, "packages": listed_packages(packages, texts)}))
+    return log, texts_json
 
 
 def _change_log(items):

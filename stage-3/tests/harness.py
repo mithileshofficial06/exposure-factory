@@ -33,6 +33,8 @@ class Client:
             headers["idempotency-key"] = key
         data = raw if raw is not None else (b"" if body is None else json.dumps(body).encode())
         status, payload = self.service.handle(method, path, headers, data)
+        if hasattr(payload, "data"):      # a body that is not built from a Python value
+            return status, json.loads(payload.data)
         return status, json.loads(json.dumps(payload))
 
     def post(self, path, token, body, key="auto"):

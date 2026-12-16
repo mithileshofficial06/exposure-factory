@@ -3,7 +3,7 @@ import json
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import routes, snapshot
-from .assets import ASSETS
+from .assets import ASSETS, Raw
 from .fairlock import FairLock
 from .errors import ApiError, conflict, invalid
 from .model import State, caller_kind
@@ -43,8 +43,8 @@ class Service:
             else:
                 route.apply(state, record["params"], req, record["caller"])
             state.day = max(state.day, req["day"])
-        state.idempotency[(record["caller"], record["key"])] = (
-            record["path"], record["body"], record["status"], record["response"])
+        state.remember(record["caller"], record["key"], record["path"], record["body"],
+                       record["status"], record["response"])
 
     # ---- entry point --------------------------------------------------
     def handle(self, method, target, headers, raw_body):
@@ -90,7 +90,7 @@ class Service:
                 raise conflict("idempotency_key_reuse", "key used with a different request")
             return prior[2], prior[3]
         status, response = self._execute(route, params, req, caller)
-        self.state.idempotency[(caller, key)] = (path, body, status, response)
+        self.state.remember(caller, key, path, body, status, response)
         self.journal.append({"t": "req", "caller": caller, "key": key, "route": route.name,
                              "params": params, "path": path, "body": body,
                              "status": status, "response": response})
@@ -117,7 +117,7 @@ class Service:
     # ---- test endpoints -----------------------------------------------
     def _test_endpoint(self, method, path, raw_body):
         if path == "/_test/export" and method == "GET":
-            return 200, snapshot.dump(self.state)
+            return 200, Raw("application/json", snapshot.export(self.state))
         if path == "/_test/reset" and method == "POST":
             body = _json_body(raw_body)
             state = _guarded(State.from_reset, body)
