@@ -475,3 +475,44 @@ def test_late_scan_after_importing_a_chained_export(env, old):
     expect(scn("d1", [("plain", "lib", "1.0.0")], 5), 200)
     for got in (all_expos(), ex4(as_of=5), ex4(as_of=6)):
         assert [(x["opened_day"], x["fix_by"], x["version"]) for x in got] == [(1, 8, "1.0.0")], got
+
+
+@pytest.mark.parametrize("old", ["stage1", "stage2"])
+def test_late_scan_after_chained_export_with_later_scans(env, old):
+    """A deployment runs, at a moment, what its last scan up to that moment reported (a stage-3 service scanned the patched library on day 12 after taking over an old export; a late scan then arrives at stage 4)."""
+    srv, Cl = {"stage1": (build_s1_service, S1), "stage2": (build_stage2_service, S2)}[old]
+    s = srv()
+    try:
+        c = Cl(s.url)
+        assert c.call("POST", "/_test/reset", body=CFG)[0] == 204
+        for v in ("1.0.0", "1.1.0"):
+            assert c.call("POST", "/releases", FEED, {"package": "lib", "version": v, "day": 0}, "r" + v)[0] == 201
+        assert c.call("POST", "/releases", FEED, {"package": "side", "version": "1.0.0", "day": 0}, "rs")[0] == 201
+        assert c.call("POST", "/advisories", FEED, {"advisory_id": "A1", "package": "lib", "ranges": [rng(None, "1.1.0")], "severity": 95, "likelihood": 5, "day": 0}, "a1")[0] == 201
+        assert c.call("POST", "/deployments/d1/scans", SCAN, {"day": 1, "packages": [{"package": "lib", "version": "1.0.0"}]}, "s1")[0] == 200
+        assert c.call("POST", "/deployments/d1/scans", SCAN, {"day": 3, "packages": [{"package": "lib", "version": "1.0.0"}, {"package": "side", "version": "1.0.0"}]}, "s3")[0] == 200
+        assert c.call("POST", "/releases", FEED, {"package": "bump", "version": "1.0.0", "day": 5}, "rb")[0] == 201
+        doc = httpx.get(s.url + "/_test/export", timeout=30, trust_env=False).json()
+    finally:
+        s.close()
+    s3 = build_stage3_service()
+    try:
+        assert httpx.post(s3.url + "/_test/reset", json=bigcfg(1), timeout=30, trust_env=False).status_code == 204
+        assert httpx.post(s3.url + "/_test/import", json=doc, timeout=60, trust_env=False).status_code == 204
+        c3 = S3(s3.url)
+        r = c3.call("POST", "/deployments/d1/scans", SCAN, {"day": 12, "packages": [{"package": "lib", "version": "1.1.0"}, {"package": "side", "version": "1.0.0"}]}, "s12")
+        assert r[0] == 200, r
+        doc3 = httpx.get(s3.url + "/_test/export", timeout=30, trust_env=False).json()
+    finally:
+        s3.close()
+    reset(bigcfg(1))
+    assert rawcall("POST", "/_test/import", body=doc3)[0] == 204
+    before9 = ex4(as_of=9)
+    assert [(x["opened_day"], x["fix_by"]) for x in before9] == [(1, 8)]
+    assert all_expos() == []
+    expect(rel("plain", "bump2", "1.0.0", 13), 201)
+    expect(scn("d1", [("plain", "lib", "1.1.0")], 12), 200)       # late: drops only the sidecar
+    assert [(x["opened_day"], x["fix_by"]) for x in ex4(as_of=9)] == [(1, 8)]
+    assert ex4(as_of=9) == before9
+    assert all_expos() == [] and sm4(9, 13)[1] == expect(summ_as(9), 200)
+    assert ex4(as_of=9, known=12) == before9
