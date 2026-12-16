@@ -1,4 +1,5 @@
 """Request pipeline: token, role, path ids, body, repeated key, stale day, state."""
+import gc
 import json
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -91,6 +92,7 @@ class Service:
             return prior[2], prior[3]
         status, response = self._execute(route, params, req, caller)
         self.state.remember(caller, key, path, body, status, response)
+        self.state.revision += 1
         self.journal.append({"t": "req", "caller": caller, "key": key, "route": route.name,
                              "params": params, "path": path, "body": body,
                              "status": status, "response": response})
@@ -121,11 +123,15 @@ class Service:
         if path == "/_test/reset" and method == "POST":
             body = _json_body(raw_body)
             state = _guarded(State.from_reset, body)
-            self.journal.restart_with({"t": "reset", "body": body})
+            self.journal.restart_with(b'{"t":"reset","body":' + raw_body + b"}")
         elif path == "/_test/import" and method == "POST":
             doc = _json_body(raw_body)
-            state = _guarded(snapshot.load, doc)
-            self.journal.restart_with({"t": "import", "doc": doc})
+            gc.disable()       # building millions of long-lived objects: nothing for a collector to find
+            try:
+                state = _guarded(snapshot.load, doc)
+            finally:
+                gc.enable()
+            self.journal.restart_with(b'{"t":"import","doc":' + raw_body + b"}")
         else:
             raise ApiError(404, "not_found", "no such endpoint")
         self.state = self._adopt(state)

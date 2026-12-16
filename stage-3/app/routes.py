@@ -268,12 +268,12 @@ def _plan_apply(state, params, req, caller):
     chosen = state.planner(state, req["day"], req["slots"])
     plan = {"day": req["day"], "slots": req["slots"],
             "upgrades": [_upgrade_view(state, d, p, v) for d, p, v in chosen]}
-    state.plans[req["day"]] = plan
+    state.set_plan(req["day"], plan)
     return 201, {"plan": plan}
 
 
 def _plan_restore(state, params, req, response, caller):
-    state.plans[req["day"]] = response["plan"]
+    state.set_plan(req["day"], response["plan"])
 
 
 def _freeze_validate(body):

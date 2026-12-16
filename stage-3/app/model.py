@@ -1,5 +1,6 @@
 """In-memory fleet state: deployments, releases, advisories, exposures, plans."""
 import json
+from functools import lru_cache
 from bisect import bisect_left, bisect_right, insort
 
 from . import schema
@@ -32,10 +33,23 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
-def listed_packages(packages, texts):
-    """[{ecosystem, package, version}] of what a deployment runs, in package order."""
-    return [dict(zip(("ecosystem", "package"), split_key(key)), version=texts[key])
-            for key in sorted(packages, key=sort_key)]
+@lru_cache(maxsize=500000)
+def _entry_json(key, text):
+    ecosystem, package = split_key(key)
+    return '{"ecosystem":%s,"package":%s,"version":%s}' % (
+        json.dumps(ecosystem), json.dumps(package), json.dumps(text))
+
+
+@lru_cache(maxsize=500000)
+def closed_json(dep_id, adv_id, opened, closed, fix_by):
+    return canonical({"deployment_id": dep_id, "advisory_id": adv_id, "opened_day": opened,
+                      "closed_day": closed, "fix_by": fix_by})
+
+
+def scan_json(day, packages, texts):
+    """canonical({"day": day, "packages": listed_packages(packages, texts)}), built from cached pieces."""
+    return '{"day":%d,"packages":[%s]}' % (
+        day, ",".join(_entry_json(key, texts[key]) for key in sorted(packages, key=sort_key)))
 
 
 def _last_before(log, day):
@@ -46,6 +60,28 @@ def _last_before(log, day):
 
 def caller_kind(caller):
     return "team" if caller.startswith("team:") else caller
+
+
+class Blocks:
+    """An append-only list of JSON texts kept as bytes in blocks of about a megabyte, so a document
+    that contains them can be written out without joining or encoding them again."""
+    SIZE = 1 << 20
+
+    def __init__(self):
+        self.full, self.tail, self.count = [], bytearray(), 0
+
+    def append(self, text):
+        if self.count:
+            self.tail += b","
+        self.tail += text.encode()
+        self.count += 1
+        if len(self.tail) >= self.SIZE:
+            self.full.append(bytes(self.tail))
+            self.tail = bytearray()
+
+    def chunks(self):
+        """The texts joined by commas, as a list of bytes."""
+        return self.full + ([bytes(self.tail)] if self.tail else [])
 
 
 class State:
@@ -72,9 +108,12 @@ class State:
         self.advisories_by_package = {}
         self.exposures = {}
         self.plans = {}
+        self.plan_json = {}          # day -> the plan as canonical text, for exports
         self.target_cache = {}
         self.idempotency = {}        # (caller, key) -> (path, body, status, response)
-        self.idempotency_json = {}   # (caller, key) -> the same record as canonical JSON text, for exports
+        self.revision = 0            # grows with every request journalled; exports are cached by it
+        self.export_cache = None
+        self.idempotency_json = Blocks()   # the same records as canonical JSON text, for exports
         self._summary_parts = {}
         self.dep_rev = {}
         self.exploit_rev = 0
@@ -113,7 +152,7 @@ class State:
                 "criticality": schema.criticality(item["criticality"]),
                 "windows": schema.windows(item["windows"]),
                 "packages": {}, "texts": {}, "freezes": [], "last_scan_day": None,
-                "scan_log": [], "scan_json": [], "change_log": [(0, schema.criticality(item["criticality"]), list(item["windows"]))]}
+                "scan_log": [], "scan_json": Blocks(), "change_log": [(0, schema.criticality(item["criticality"]), list(item["windows"]))]}
             state.team_deployments[item["team_id"]].append(dep_id)
         state.deployment_order = sorted(state.deployments)
         for ids in state.team_deployments.values():
@@ -216,17 +255,21 @@ class State:
         else:
             self.exposures.pop(dep_id, None)
 
+    def set_plan(self, day, plan):
+        self.plans[day] = plan
+        self.plan_json[day] = canonical(plan)
+
     def log_scan(self, dep, day):
         """Keep what the deployment runs as of a scan, and that as canonical JSON text for exports."""
         packages, texts = dict(dep["packages"]), dict(dep["texts"])
         dep["scan_log"].append((day, packages, texts))
-        dep["scan_json"].append(canonical({"day": day, "packages": listed_packages(packages, texts)}))
+        dep["scan_json"].append(scan_json(day, packages, texts))
 
     def remember(self, caller, key, path, body, status, response):
         """Keep the first answer to a request, to repeat it."""
         self.idempotency[(caller, key)] = (path, body, status, response)
-        self.idempotency_json[(caller, key)] = canonical(
-            {"caller": caller, "key": key, "path": path, "body": body, "status": status, "response": response})
+        self.idempotency_json.append(canonical(
+            {"caller": caller, "key": key, "path": path, "body": body, "status": status, "response": response}))
 
     def apply_change(self, dep_id, day, criticality, windows):
         dep = self.deployments[dep_id]

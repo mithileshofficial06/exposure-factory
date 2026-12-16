@@ -463,6 +463,22 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(c.call("GET", "/exposures?as_of=5&ecosystem=crane", "ops")[1]["exposures"], [])
         self.assertEqual(c.call("GET", "/summary?as_of=5", "tt1")[0], 403)
 
+    def test_an_export_is_never_stale(self):
+        c = self.build()
+        first = c.call("GET", "/_test/export")
+        self.assertEqual(c.call("GET", "/_test/export"), first)
+        c.post("/releases", "feed", {"ecosystem": "wren", "package": "libz", "version": "9.0.0", "day": 12})
+        second = c.call("GET", "/_test/export")
+        self.assertNotEqual(second, first)
+        c.post("/releases", "feed", {"ecosystem": "wren", "package": "libz", "version": "9.0.0", "day": 13}, key="same")
+        refused = c.call("GET", "/_test/export")        # a refusal is remembered too
+        self.assertNotEqual(refused, second)
+        c.open()
+        self.assertEqual(c.call("GET", "/_test/export"), refused)
+        other = Client()
+        self.assertEqual(other.call("POST", "/_test/import", body=refused[1])[0], 204)
+        self.assertEqual(other.call("GET", "/_test/export"), refused)
+
     def test_the_past_survives_a_restart_and_an_export(self):
         c = self.build()
         reads = ["/exposures?as_of=%d" % d for d in range(10)] + ["/summary?as_of=%d" % d for d in range(10)] \

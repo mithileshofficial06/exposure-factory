@@ -5,10 +5,16 @@ _DIRECTORY = os.path.join(os.path.dirname(__file__), "static")
 
 
 class Raw:
-    """A response body that is not JSON."""
+    """A response body that is not built from a Python value: one piece of bytes or a list of them."""
 
     def __init__(self, content_type, data):
-        self.content_type, self.data = content_type, data
+        self.content_type = content_type
+        self.chunks = [data] if isinstance(data, bytes) else data
+        self.length = sum(len(chunk) for chunk in self.chunks)
+
+    @property
+    def data(self):
+        return b"".join(self.chunks)
 
 
 def _load(name, content_type):

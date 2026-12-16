@@ -70,10 +70,12 @@ class Journal:
                 self._changed.notify_all()
 
     def restart_with(self, record):
-        """Atomically replace the whole journal by a single first record."""
+        """Atomically replace the whole journal by a single first record, given as JSON bytes.
+        The request body is kept as it came (it was parsed and found valid); line breaks in
+        JSON text can only lie between tokens, so they become spaces."""
         temp = self.path + ".new"
         with open(temp, "wb") as handle:
-            handle.write((json.dumps(record, separators=(",", ":")) + "\n").encode())
+            handle.write(record.replace(b"\n", b" ").replace(b"\r", b" ") + b"\n")
             handle.flush()
             os.fsync(handle.fileno())
         with self._fd_lock:

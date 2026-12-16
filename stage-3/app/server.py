@@ -36,20 +36,26 @@ def make_handler(service):
                 raw = self.rfile.read(length) if length else b""
                 headers = {name.lower(): value.strip() for name, value in self.headers.items()}
                 status, payload = service.handle(self.command, self.path, headers, raw)
-            content_type = "application/json"
+            content_type, chunks = "application/json", None
             if isinstance(payload, Raw):
-                data, content_type = payload.data, payload.content_type
+                content_type, chunks = payload.content_type, payload.chunks
             else:
-                data = b"" if payload is None else json.dumps(payload, separators=(",", ":")).encode()
+                chunks = [b"" if payload is None else json.dumps(payload, separators=(",", ":")).encode()]
             self.send_response(status)
             if payload is not None:
                 self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Length", str(sum(len(chunk) for chunk in chunks)))
             self._headers_buffer.append(b"\r\n")
-            # one write for the head and the body: two small writes on a kept-alive connection
-            # wait for each other (Nagle and delayed acknowledgement) about 40 ms
-            self.wfile.write(b"".join(self._headers_buffer) + data)
+            # head and (small) body go out in one write: two small writes on a kept-alive
+            # connection wait for each other (Nagle and delayed acknowledgement) about 40 ms
+            head = b"".join(self._headers_buffer)
             self._headers_buffer = []
+            if len(chunks) == 1 and len(chunks[0]) < 65536:
+                self.wfile.write(head + chunks[0])
+            else:
+                self.wfile.write(head)
+                for chunk in chunks:
+                    self.wfile.write(chunk)
 
         do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _serve
 

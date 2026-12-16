@@ -11,10 +11,11 @@ those services' own seals.
 import hashlib
 import hmac
 import json
+import re
 
 from . import schema
 from .errors import invalid
-from .model import ROLES, State, canonical, fix_window, in_ranges, listed_packages
+from .model import ROLES, Blocks, State, canonical, closed_json, fix_window, in_ranges, scan_json
 from .packages import sort_key, split_key
 
 FORMAT_1 = "exposure-state-1"
@@ -33,13 +34,18 @@ def _seal(doc, format_):
 
 
 # ---- export ----------------------------------------------------------------
-_IDEMPOTENCY, _SCANS = "@@idempotency@@", "@@scans@@"
+_PLACEHOLDER = re.compile(r'"@@(\w+)@@"')
 
 
 def export(state):
-    """The sealed document as JSON bytes. Its two largest parts, the answers kept for repeated
-    requests and the scans of the past, are kept as canonical text as they happen, so an export
-    is one pass over a small document and a join of texts."""
+    """The sealed document as a list of byte chunks (their join is the JSON text).
+
+    The two largest parts, the answers kept for repeated requests and the scans of the past, are
+    kept as canonical text as they happen and only joined here; the seal is hashed over the chunks
+    without joining them; and the result is kept until the next request changes the state."""
+    cached = state.export_cache
+    if cached is not None and cached[0] == state.revision:
+        return cached[1]
     doc = {
         "format": FORMAT_3,
         "day": state.day,
@@ -59,28 +65,51 @@ def export(state):
         "advisories": [state.advisory_view(a) for a in state.advisories.values()],
         "exposures": [{"deployment_id": d, "advisory_id": a, "opened_day": o, "fix_by": f}
                       for d, exps in sorted(state.exposures.items()) for a, (o, f) in sorted(exps.items())],
-        "plans": [state.plans[d] for d in sorted(state.plans)],
+        "plans": "@@plans@@",
         "history": _history_section(state),
-        "idempotency": _IDEMPOTENCY,
+        "idempotency": "@@idempotency@@",
     }
-    text = canonical(doc)
-    text = text.replace('"%s"' % _IDEMPOTENCY, "[" + ",".join(state.idempotency_json.values()) + "]", 1)
-    text = text.replace('"%s"' % _SCANS, "{" + ",".join(
-        '%s:[%s]' % (json.dumps(d), ",".join(state.deployments[d]["scan_json"]))
-        for d in sorted(state.deployment_order)) + "}", 1)
-    seal = hmac.new(_KEYS[FORMAT_3], text.encode(), hashlib.sha256).hexdigest()
-    return (text[:-1] + ',"integrity":"%s"}' % seal).encode()
+    small = {
+        "plans": "[" + ",".join(state.plan_json[d] for d in sorted(state.plan_json)) + "]",
+        "closed": "[" + ",".join(closed_json(d, *entry) for d in state.deployment_order
+                                 for entry in state.closed_exposures.get(d, ())) + "]",
+    }
+    big = {"idempotency": [b"["] + state.idempotency_json.chunks() + [b"]"], "scans": _scans_chunks(state)}
+    parts = _PLACEHOLDER.split(canonical(doc))     # text, name, text, name, ..., text
+    chunks = [parts[0].encode()]
+    for name, text in zip(parts[1::2], parts[2::2]):
+        chunks += big[name] if name in big else [small[name].encode()]
+        chunks.append(text.encode())
+    chunks[-1] = chunks[-1][:-1]                      # the closing brace comes after the seal
+    seal = hmac.new(_KEYS[FORMAT_3], digestmod=hashlib.sha256)
+    for chunk in chunks:
+        seal.update(chunk)
+    seal.update(b"}")
+    chunks.append(b',"integrity":"%s"}' % seal.hexdigest().encode())
+    state.export_cache = (state.revision, chunks)
+    return chunks
+
+
+def _scans_chunks(state):
+    """{"d001":[scan, scan, ...], ...} as bytes chunks, deployments in id order."""
+    chunks, separator = [], b"{"
+    for dep_id in sorted(state.deployment_order):
+        chunks.append(separator + json.dumps(dep_id).encode() + b":[")
+        chunks += state.deployments[dep_id]["scan_json"].chunks()
+        chunks.append(b"]")
+        separator = b","
+    chunks.append(b"}" if state.deployment_order else b"{}")
+    return chunks
 
 
 def _history_section(state):
     return {
         "floor": state.history_floor,
-        "scans": _SCANS,
+        "scans": "@@scans@@",
         "changes": {d: [{"day": day, "criticality": crit, "windows": windows}
                         for day, crit, windows in state.deployments[d]["change_log"]]
                     for d in state.deployment_order},
-        "closed": [{"deployment_id": d, "advisory_id": a, "opened_day": o, "closed_day": c, "fix_by": f}
-                   for d in state.deployment_order for a, o, c, f in state.closed_exposures.get(d, ())],
+        "closed": "@@closed@@",
     }
 
 
@@ -115,10 +144,24 @@ def _load(doc):
     extra = ("freezes", "yanks") if format_ != FORMAT_1 else ()
     extra += ("history",) if format_ == FORMAT_3 else ()
     schema.obj(doc, _SECTIONS + extra)
-    content = {k: v for k, v in doc.items() if k != "integrity"}
     claimed = doc["integrity"]
-    if not isinstance(claimed, str) or not hmac.compare_digest(claimed, _seal(content, format_)):
+    if not isinstance(claimed, str):
         raise ValueError("integrity check failed")
+    if format_ != FORMAT_3:
+        content = {k: v for k, v in doc.items() if k != "integrity"}
+        if not hmac.compare_digest(claimed, _seal(content, format_)):
+            raise ValueError("integrity check failed")
+    state = _build(doc, format_, extra)
+    if format_ == FORMAT_3:
+        # what this service would export for the state it just built must be the sealed document:
+        # the seal is checked against the state, not against the formatting of the text it came in
+        sealed = export(state)[-1]
+        if not hmac.compare_digest(sealed[len(b',"integrity":"'):-2], claimed.encode()):
+            raise ValueError("integrity check failed")
+    return state
+
+
+def _build(doc, format_, extra):
     if doc["reset"] is None:
         content = _SECTIONS[3:-1] + tuple(k for k in extra if k != "history")
         if any(doc[k] for k in content) or doc["day"] != 0 or                 doc.get("history", _EMPTY_HISTORY) != _EMPTY_HISTORY:
@@ -147,7 +190,7 @@ def _load(doc):
         _baseline_history(state)
     for plan in doc["plans"]:
         schema.obj(plan, ("day", "slots", "upgrades"))
-        state.plans[schema.day(plan["day"])] = plan
+        state.set_plan(schema.day(plan["day"]), plan)
     for item in doc["idempotency"]:
         schema.obj(item, ("caller", "key", "path", "body", "status", "response"))
         if not all(isinstance(item[k], str) for k in ("caller", "key", "path")) \
@@ -255,7 +298,7 @@ def _load_history(state, history):
 
 
 def _scan_log(state, items):
-    log, texts_json, last = [], [], 0
+    log, texts_json, last, known = [], Blocks(), 0, {}
     for item in items:
         schema.obj(item, ("day", "packages"))
         day = schema.day(item["day"])
@@ -263,12 +306,19 @@ def _scan_log(state, items):
             raise ValueError("scans out of order")
         last, packages, texts = day, {}, {}
         for entry in item["packages"]:
-            _, package, version = _package_version(entry)
-            if not state.is_released(package, version):
-                raise ValueError("a past scan names an unreleased version")
-            packages[package], texts[package] = version, entry["version"]
+            memo = None
+            if type(entry) is dict and len(entry) == 3:
+                memo = known.get((entry.get("ecosystem"), entry.get("package"), entry.get("version")))
+            if memo is None:
+                _, package, version = _package_version(entry)
+                if not state.is_released(package, version):
+                    raise ValueError("a past scan names an unreleased version")
+                memo = (package, version)
+                if len(entry) == 3 and "ecosystem" in entry:
+                    known[(entry["ecosystem"], entry["package"], entry["version"])] = memo
+            packages[memo[0]], texts[memo[0]] = memo[1], entry["version"]
         log.append((day, packages, texts))
-        texts_json.append(canonical({"day": day, "packages": listed_packages(packages, texts)}))
+        texts_json.append(scan_json(day, packages, texts))
     return log, texts_json
 
 
