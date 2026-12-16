@@ -191,6 +191,118 @@ class ManyReleasesTest(unittest.TestCase):
         self.assertLess(seconds, 1.0)
 
 
+class ConstrainedBundleTest(unittest.TestCase):
+    """The library, a shared helper, api, worker and many clients. Clients and the worker have releases that
+    constrain the helper (some of them would need the helper moved, which costs a slot and is not needed);
+    the only way to close the exposure takes the library, api, worker and every client: clients + 3 slots."""
+
+    def build(self, clients, extra_releases=0, broken_client=None, helper_moves=False):
+        c = fresh()
+        for v in ("1.0.0", "1.1.0", "2.0.0"):
+            release(c, "lib", v)
+        for v in ("1.0.0", "1.1.0", "1.2.0", "2.0.0"):
+            release(c, "helper", v)
+        for n in range(extra_releases):
+            release(c, "lib", "1.2.%d" % n)
+            release(c, "helper", "1.3.%d" % n)
+        release(c, "api", "1.0.0", ("lib", None, "1.1.0"))
+        release(c, "api", "2.0.0", ("lib", "1.1.0", "2.0.0"), ("helper", "1.0.0", "2.0.0"))
+        release(c, "worker", "1.0.0", ("lib", None, "1.1.0"))
+        if not helper_moves:
+            release(c, "worker", "2.0.0", ("lib", "1.1.0", "2.0.0"), ("helper", "1.0.0", "1.1.0"), ("api", "2.0.0", None))
+        release(c, "worker", "2.1.0", ("lib", "1.1.0", "2.0.0"), ("helper", "1.1.0", "2.0.0"), ("api", "2.0.0", None))
+        release(c, "worker", "3.0.0", ("lib", "2.0.0", None), ("helper", "2.0.0", None), ("api", "2.0.0", None))
+        running = {"lib": "1.0.0", "helper": "1.0.0", "api": "1.0.0", "worker": "1.0.0"}
+        for n in range(clients):
+            name = "client%02d" % n
+            running[name] = "1.0.0"
+            release(c, name, "1.0.0", ("lib", None, "1.1.0"), ("helper", "1.0.0", "1.1.0"))
+            if n != broken_client:
+                if not helper_moves:
+                    release(c, name, "2.0.0", ("lib", "1.1.0", "2.0.0"), ("helper", "1.0.0", "2.0.0"))
+                release(c, name, "2.1.0", ("lib", "1.1.0", "2.0.0"), ("helper", "1.1.0", "2.0.0"))
+            release(c, name, "3.0.0", ("lib", "2.0.0", None), ("helper", "2.0.0", None))
+        advisory(c, "A1", "wren", "lib", "1.1.0")
+        self.assertEqual(wren(c, "d1", **running)[0], 200)
+        return c
+
+    def plan(self, c, slots):
+        start = time.perf_counter()
+        status, body = c.post("/plans", "ops", {"day": 0, "slots": slots})
+        self.assertEqual(status, 201)
+        return body["plan"]["upgrades"], time.perf_counter() - start
+
+    def test_the_whole_bundle_or_nothing(self):
+        for clients, extra in ((18, 0), (18, 40), (28, 0), (28, 40)):
+            c = self.build(clients, extra)
+            upgrades, seconds = self.plan(c, clients + 2)
+            self.assertEqual(upgrades, [], (clients, extra))
+            self.assertLess(seconds, 1.0, (clients, extra))
+            c = self.build(clients, extra)
+            upgrades, seconds = self.plan(c, clients + 3)
+            self.assertLess(seconds, 1.0, (clients, extra))
+            moved = {u["package"]: u["version"] for u in upgrades}
+            self.assertEqual(len(moved), clients + 3, (clients, extra))
+            self.assertNotIn("helper", moved)
+            self.assertEqual(moved["api"], "2.0.0")
+            self.assertEqual(moved["worker"], "2.0.0")
+            self.assertTrue(all(moved["client%02d" % n] == "2.0.0" for n in range(clients)))
+
+    def test_a_helper_that_has_to_move_takes_one_more_slot(self):
+        for clients in (18, 28):
+            upgrades, seconds = self.plan(self.build(clients, 20, helper_moves=True), clients + 3)
+            self.assertEqual(upgrades, [])
+            upgrades, seconds = self.plan(self.build(clients, 20, helper_moves=True), clients + 4)
+            self.assertLess(seconds, 1.0)
+            moved = {u["package"]: u["version"] for u in upgrades}
+            self.assertEqual(len(moved), clients + 4)
+            self.assertNotEqual(moved["helper"], "1.0.0")
+
+    def test_one_client_without_a_fix_blocks_the_bundle(self):
+        c = self.build(18, 0, broken_client=7)
+        upgrades, seconds = self.plan(c, 40)
+        self.assertEqual(upgrades, [])
+        self.assertLess(seconds, 1.0)
+
+
+class SmallShapesAreExactTest(unittest.TestCase):
+    """Rules 3 and 4 against brute force on small, densely linked deployments."""
+
+    def test_random_dense_shapes(self):
+        rng = random.Random(77)
+        closed = 0
+        for _ in range(120):
+            c = Client()
+            c.reset({**RESET, "deployments": [
+                {"deployment_id": "d1", "team_id": "t1", "criticality": 2, "windows": [0, 1, 2, 3, 4, 5, 6]}]})
+            names = ["p%d" % i for i in range(rng.randint(3, 5))]
+            vs = ["1.0.0", "1.1.0", "1.2.0", "2.0.0"]
+            for n in names:
+                for v in rng.sample(vs, rng.randint(2, 4)):
+                    needs = []
+                    for m in rng.sample([x for x in names if x != n], rng.randint(0, min(3, len(names) - 1))):
+                        low, high = sorted(rng.sample(vs + ["3.0.0"], 2))
+                        needs.append((m, rng.choice([None, low]), rng.choice([None, high])))
+                    release(c, n, v, *needs)
+            c.post("/advisories", "feed", {"advisory_id": "A1", "ecosystem": "wren", "package": names[0], "severity": 50,
+                                           "ranges": [{"introduced": None, "fixed": "1.1.0"}], "likelihood": 1, "day": 0})
+            state = c.service.state
+            running = {}
+            for n in names:
+                if rng.random() < 0.85:
+                    running[n] = state.release_text[("wren/" + n, rng.choice(state.releases["wren/" + n]))]
+            if not running:
+                continue
+            wren(c, "d1", **running)
+            slots = rng.randint(1, 5)
+            status, body = c.post("/plans", "ops", {"day": 1, "slots": slots})
+            self.assertEqual(status, 201)
+            helper = RandomRulesTest()
+            helper.check(state, 1, slots, body["plan"]["upgrades"])
+            closed += bool(body["plan"]["upgrades"])
+        self.assertGreater(closed, 5)
+
+
 def brute_force_sets(state, dep_id, taken_pairs, plan_moves, day):
     """Every set of upgrades of the deployment that rule 3 allows next to `plan_moves`: yields dicts."""
     dep = state.deployments[dep_id]

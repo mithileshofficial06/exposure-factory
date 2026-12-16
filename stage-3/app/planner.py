@@ -23,8 +23,8 @@ from .packages import sort_key, split_key
 
 HORIZON = 21
 TRIES = 3                 # versions tried for a target group when looking for good alternatives
-NODES = 60                # search nodes spent on one such try
-EXHAUSTIVE_NODES = 200000  # search nodes allowed when proving that no set fits (rule 4); a safety net
+NODES = 200                # search nodes spent on one such try
+EXHAUSTIVE_NODES = 5000000  # search nodes allowed when proving that no set fits (rule 4); a safety net, never reached by the tests
 
 
 def multiplier(advisory):
@@ -135,6 +135,7 @@ class _Deployment:
         self.failed = None     # (epoch, slots left) of the last exhaustive search that found nothing
         self._newer = {}
         self._classes = {}
+        self._links = None
         self._component = {}
 
     def newer(self, package):
@@ -193,6 +194,47 @@ class _Deployment:
                     found.append((holder, dep_key, low, high))
         return found
 
+    def links(self):
+        """package -> running packages whose requirements it can meet in some choice of releases
+        (the release it runs or any newer one), in either direction."""
+        if self._links is None:
+            links = {key: set() for key in self.running}
+            for key in self.running:
+                for members in [[self.running[key]]] + self.classes(key):
+                    for dep_key, _, _ in self.state.needs(key, members[0]):
+                        if dep_key in self.running:
+                            links[key].add(dep_key)
+                            links[dep_key].add(key)
+            self._links = links
+        return self._links
+
+    def components(self, fixed, seeds):
+        """Groups of packages not in `fixed` that are linked to one another through packages not in
+        `fixed`, for the groups that hold a seed."""
+        links, seen, groups = self.links(), set(), []
+        for seed in seeds:
+            if seed in seen:
+                continue
+            group, stack = {seed}, [seed]
+            while stack:
+                for other in links[stack.pop()]:
+                    if other not in fixed and other not in group:
+                        group.add(other)
+                        stack.append(other)
+            seen |= group
+            groups.append(frozenset(group))
+        return groups
+
+    def hub(self, component, fixed):
+        """The package of a component linked to the most others, when that is more than one."""
+        links = self.links()
+        best, degree = None, 1
+        for package in sorted(component):
+            count = sum(1 for other in links[package] if other in component)
+            if count > degree:
+                best, degree = package, count
+        return best
+
     def classes(self, package):
         """The releases the deployment may move `package` to, grouped so that releases of one group
         are interchangeable for a search (see `signature`): [[release, ...] newest first, ...]."""
@@ -218,71 +260,138 @@ class _Alternative:
         self.key = (dep_id, tuple(sorted(moves.items())))
 
 
-class _Search:
-    """One search for a set of upgrades of a deployment (see `_Plan.find_set`).
+class _Exhausted(Exception):
+    """The safety limit on search nodes was reached."""
 
-    Every requirement that does not hold must be mended by moving the required package into its
-    range or the requiring package to another release. The search takes the broken requirement
-    with the fewest ways to mend it, gives up on a branch as soon as some broken requirement has
-    none, only tries one release of each group of interchangeable releases, and never spends more
-    slots than are left."""
+
+class _Search:
+    """One search for a set of upgrades of a deployment (see `_Plan.find_set`): a constraint solver.
+
+    Variables are the packages the deployment runs; a package either stays or moves to one of the
+    classes of releases newer than the one it runs (releases of a class are interchangeable). A
+    requirement that does not hold must be mended by moving the required package into its range or
+    the requiring package to another release. The cost of a set is the slots its upgrades take;
+    upgrades of different packages never share a slot, so costs add up.
+
+    `solve` finds the cheapest completion of a partial choice. Packages already settled (moved,
+    or fixed to stay) cut the problem apart: what is left falls into components of packages that
+    can still affect one another, and components are solved one by one and their costs added.
+    A component that is still connected is split by settling its best-connected package first, so
+    a library with many clients, or clients that share a helper, takes time linear in the clients."""
 
     def __init__(self, plan, ctx, budget):
         self.plan, self.ctx, self.budget = plan, ctx, budget
-        self.seen, self.spent, self.left = set(), 0, plan.left()
-        self.thorough = budget >= EXHAUSTIVE_NODES   # weigh every broken requirement, not just the first
+        self.memo, self.spent, self.left = {}, 0, plan.left()
 
     def run(self, package, version):
         cost = self.plan.price(self.ctx.dep_id, package, version)
-        return self.search({package: version}, cost) if cost <= self.left else None
-
-    def search(self, chosen, cost):
-        signature = frozenset(chosen.items())
-        if signature in self.seen or self.spent >= self.budget:
+        if cost > self.left:
             return None
-        self.seen.add(signature)
+        try:
+            found = self.solve({package: version}, frozenset(), None)
+        except _Exhausted:
+            return None
+        if found is None or cost + found[0] > self.left:
+            return None
+        return {**found[1], package: version}
+
+    def solve(self, assign, stays, scope):
+        """(extra slots, moves) of the cheapest way to settle every requirement broken in `scope`
+        (None: everywhere), or None when there is none that fits the slots left."""
+        key = (frozenset(assign.items()), stays, scope)
+        if key in self.memo:
+            return self.memo[key]
         self.spent += 1
-        broken = self.ctx.violations(chosen)
-        if not broken:
-            return dict(chosen)
-        best = None
-        for holder, required, low, high in broken:
-            ways = self.mend(chosen, cost, holder, required, low, high)
+        if self.spent > self.budget:
+            raise _Exhausted()
+        found = self.memo[key] = self.compute(assign, stays, scope)
+        return found
+
+    def compute(self, assign, stays, scope):
+        ctx = self.ctx
+        fixed = set(ctx.moves) | set(assign) | stays
+        items = []
+        for holder, required, low, high in ctx.violations(assign):
+            involved = {p for p in (holder, required) if p not in fixed and p in ctx.running}
+            if not involved:
+                return None      # both sides are settled and the requirement does not hold
+            if scope is not None and not involved & scope:
+                continue
+            ways = self.ways(fixed, holder, required, low, high)
             if not ways:
                 return None
-            if best is None or len(ways) < len(best):
-                best = ways
-            if not self.thorough:
-                break
-        for package, version, more in best:
-            found = self.search({**chosen, package: version}, cost + more)
-            if found:
-                return found
-        return None
+            items.append((involved, ways))
+        if not items:
+            return 0, {}
+        components = ctx.components(fixed, set().union(*(involved for involved, _ in items)))
+        wanted = [c for c in components if any(involved & c for involved, _ in items)]
+        if len(wanted) > 1:
+            return self.combine(assign, stays, wanted)
+        component = wanted[0]
+        hub = ctx.hub(component, fixed) if len({p for involved, _ in items for p in involved}) > 1 else None
+        if hub is not None:
+            return self.branch_on_package(assign, stays, component, hub)
+        return self.branch_on_violation(assign, stays, component, items)
 
-    def mend(self, chosen, cost, holder, required, low, high):
-        """(package, release, extra slots) that could mend one broken requirement."""
-        ctx, plan, ways = self.ctx, self.plan, []
-        if required not in chosen and required not in ctx.moves and required in ctx.running:
+    def combine(self, assign, stays, components):
+        total, moves = 0, {}
+        for component in components:
+            found = self.solve(assign, stays, component)
+            if found is None:
+                return None
+            total += found[0]
+            moves.update(found[1])
+            if total > self.left:
+                return None
+        return total, moves
+
+    def branch_on_package(self, assign, stays, component, hub):
+        """Settle one package: leave it as it is, or move it to each class of releases."""
+        best = self.solve(assign, stays | {hub}, component)
+        for members in self.ctx.classes(hub):
+            version, price = self.cheapest(hub, members)
+            if price > self.left:
+                continue
+            found = self.solve({**assign, hub: version}, stays, component)
+            if found is not None and (best is None or found[0] + price < best[0]):
+                best = found[0] + price, {**found[1], hub: version}
+        return best
+
+    def branch_on_violation(self, assign, stays, component, items):
+        best_ways = min((ways for _, ways in items), key=len)
+        best = None
+        for package, version, price in best_ways:
+            found = self.solve({**assign, package: version}, stays, component)
+            if found is not None and (best is None or found[0] + price < best[0]):
+                best = found[0] + price, {**found[1], package: version}
+        return best
+
+    def ways(self, fixed, holder, required, low, high):
+        """(package, release, slots) that could mend one broken requirement."""
+        ctx, ways = self.ctx, []
+        if required not in fixed and required in ctx.running:
             for members in ctx.classes(required):
                 if inside(members[0], low, high):
-                    self.offer(ways, required, members, cost)
-        if holder not in chosen and holder not in ctx.moves:
+                    self.offer(ways, required, members)
+        if holder not in fixed:
             for members in ctx.classes(holder):
-                self.offer(ways, holder, members, cost)
+                self.offer(ways, holder, members)
         return ways
 
-    def offer(self, ways, package, members, cost):
-        """Add the cheapest release of an interchangeable group, if it fits the slots left."""
+    def offer(self, ways, package, members):
+        version, price = self.cheapest(package, members)
+        if price <= self.left:
+            ways.append((package, version, price))
+
+    def cheapest(self, package, members):
+        """The release of an interchangeable group that costs the fewest new slots."""
         plan, dep_id = self.plan, self.ctx.dep_id
-        pick, more = members[0], plan.price(dep_id, package, members[0])
-        if more and self.thorough and not package.startswith("plain/"):
+        pick, price = members[0], plan.price(dep_id, package, members[0])
+        if price and not package.startswith("plain/"):
             for version in members:
-                if plan.price(dep_id, package, version) == 0:
-                    pick, more = version, 0
-                    break
-        if cost + more <= self.left:
-            ways.append((package, pick, more))
+                if not plan.price(dep_id, package, version):
+                    return version, 0
+        return pick, price
 
 
 class _Plan:
