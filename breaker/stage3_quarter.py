@@ -114,11 +114,15 @@ def main(args):
     for profile in args.profiles:
         quarter = world_3.make_quarter(args.seed, profile=profile)
         scores = []
-        for planner in (plan_upgrades, baseline):
+        planners = (plan_upgrades,) if args.candidate_only else (plan_upgrades, baseline)
+        for planner in planners:
             obj = world_3.World(deepcopy(quarter), Adapter(Service, planner))
             result = obj.play()
             world_3.audit(obj, days=[0, 45, 89])
             scores.append(result.loss)
+        if args.candidate_only:
+            print(f"profile={profile} seed={args.seed} candidate={scores[0]}", flush=True)
+            continue
         actual, reference = scores
         print(f"profile={profile} seed={args.seed} candidate={actual} baseline={reference} "
               f"reduction={1 - actual / reference:.2%}", flush=True)
@@ -129,5 +133,6 @@ if __name__ == "__main__":
     parser.add_argument("--kit", type=Path, required=True)
     parser.add_argument("--product", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=43)
+    parser.add_argument("--candidate-only", action="store_true")
     parser.add_argument("--profiles", nargs="+", default=["standard", "shared", "staggered"])
     main(parser.parse_args())
