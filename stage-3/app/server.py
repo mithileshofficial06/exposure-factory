@@ -2,6 +2,7 @@
 import gc
 import json
 import os
+import socket
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -20,6 +21,10 @@ def _bad_length():
 def make_handler(service):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+
+        def setup(self):
+            super().setup()
+            self.request.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
         def _serve(self):
             length_text = self.headers.get("Content-Length") or "0"
@@ -40,8 +45,11 @@ def make_handler(service):
             if payload is not None:
                 self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+            self._headers_buffer.append(b"\r\n")
+            # one write for the head and the body: two small writes on a kept-alive connection
+            # wait for each other (Nagle and delayed acknowledgement) about 40 ms
+            self.wfile.write(b"".join(self._headers_buffer) + data)
+            self._headers_buffer = []
 
         do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _serve
 
