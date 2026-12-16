@@ -4,6 +4,7 @@ import os
 import random
 import subprocess
 import sys
+import time
 import unittest
 
 from app import versions
@@ -126,6 +127,68 @@ class BundleTest(unittest.TestCase):
     def test_the_bundle_of_two_deployments_shares_its_slots(self):
         wren(self.c, "d2", libz="1.0.0", api="1.0.0", worker="1.0.0")
         self.assertEqual(len(self.c.post("/plans", "ops", {"day": 0, "slots": 3})[1]["plan"]["upgrades"]), 6)
+
+
+class ManyReleasesTest(unittest.TestCase):
+    """A vulnerable library and many clients, each with a long history of releases: the one set that
+    closes the exposure moves the library to 1.1.0 and every client to its 2.x line."""
+
+    def build(self, clients, releases_per_package):
+        c = fresh()
+        for minor in range(releases_per_package):
+            release(c, "lib", "1.%d.0" % minor)
+        release(c, "lib", "2.0.0")
+        advisory(c, "A1", "wren", "lib", "1.1.0")
+        running = {"lib": "1.0.0"}
+        for n in range(clients):
+            name = "client%d" % n
+            running[name] = "1.0.0"
+            for patch in range(releases_per_package):
+                release(c, name, "1.0.%d" % patch, ("lib", None, "1.1.0"))
+            for patch in range(releases_per_package // 4):
+                release(c, name, "2.0.%d" % patch, ("lib", "1.1.0", "1.2.0"))
+                release(c, name, "2.1.%d" % patch, ("lib", "1.5.0", None))
+        self.assertEqual(wren(c, "d1", **running)[0], 200)
+        return c, running
+
+    def plan(self, c, slots):
+        start = time.perf_counter()
+        status, body = c.post("/plans", "ops", {"day": 0, "slots": slots})
+        self.assertEqual(status, 201)
+        return {u["package"]: u["version"] for u in body["plan"]["upgrades"]}, time.perf_counter() - start
+
+    def test_the_bundle_is_found_when_it_fits_and_only_then(self):
+        for clients, releases in ((6, 12), (8, 30), (10, 100)):
+            c, running = self.build(clients, releases)
+            self.assertGreaterEqual(len(c.service.state.releases["wren/lib"]) + sum(
+                len(v) for k, v in c.service.state.releases.items() if k != "wren/lib") // clients, releases)
+            too_few, seconds = self.plan(c, clients)
+            self.assertEqual(too_few, {}, (clients, releases))
+            self.assertLess(seconds, 1.0)
+            c2, _ = self.build(clients, releases)
+            fits, seconds = self.plan(c2, clients + 1)
+            self.assertEqual(set(fits), set(running), (clients, releases))
+            self.assertLess(seconds, 1.0, (clients, releases))
+            state = c2.service.state
+            after = {"wren/" + k: versions.parse("wren", v) for k, v in fits.items()}
+            self.assertGreaterEqual(after["wren/lib"], versions.parse("wren", "1.1.0"))
+            for key, version in after.items():
+                for needed, low, high in state.needs(key, version):
+                    self.assertTrue(inside(after[needed], low, high), (key, needed))
+
+    def test_a_missing_client_release_leaves_the_exposure_open(self):
+        c = fresh()
+        for v in ("1.0.0", "1.1.0"):
+            release(c, "lib", v)
+        for n in range(6):
+            release(c, "client%d" % n, "1.0.0", ("lib", None, "1.1.0"))
+            if n != 3:
+                release(c, "client%d" % n, "2.0.0", ("lib", "1.1.0", None))
+        advisory(c, "A1", "wren", "lib", "1.1.0")
+        wren(c, "d1", lib="1.0.0", **{"client%d" % n: "1.0.0" for n in range(6)})
+        plan, seconds = self.plan(c, 20)
+        self.assertEqual(plan, {})
+        self.assertLess(seconds, 1.0)
 
 
 def brute_force_sets(state, dep_id, taken_pairs, plan_moves, day):
@@ -301,6 +364,28 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual([other.call("GET", r, "ops") for r in reads], before)
         doc["history"]["closed"] = []
         self.assertEqual(Client().call("POST", "/_test/import", body=doc)[0], 422)
+
+    def test_days_of_any_size_stay_exact(self):
+        for exponent in (31, 40, 400):
+            big = 10 ** exponent
+            c = fresh()
+            release(c, "libz", "1.0.0", day=big)
+            release(c, "libz", "1.1.0", day=big)
+            advisory(c, "A1", "wren", "libz", "1.1.0", day=big)
+            wren(c, "d1", day=big, libz="1.0.0")
+            self.assertEqual(c.call("GET", "/summary", "ops")[1]["day"], big)
+            for path in ("/summary", "/exposures", "/deployments/d1"):
+                self.assertEqual(c.call("GET", "%s?as_of=%d" % (path, big), "ops")[0], 200, (path, exponent))
+                self.assertEqual(c.call("GET", "%s?as_of=%d" % (path, big + 1), "ops")[0], 422)
+                self.assertEqual(c.call("GET", "%s?as_of=%d" % (path, big - 1), "ops")[0], 200)
+            _, summary = c.call("GET", "/summary?as_of=%d" % (big - 1), "ops")
+            self.assertEqual(summary["day"], big - 1)
+            self.assertEqual(c.post("/freezes", "ops", {"deployment_id": "d1", "from": big, "until": big * 2, "day": big})[0], 201)
+            wren(c, "d1", day=big + 5, libz="1.1.0")
+            _, exposures = c.call("GET", "/exposures?as_of=%d" % (big + 1), "ops")
+            self.assertEqual(exposures["exposures"][0]["opened_day"], big)
+            self.assertEqual(c.call("GET", "/exposures?after=d1/A0&limit=500", "ops")[0], 200)
+            self.assertEqual(c.call("GET", "/exposures?limit=%d" % 10 ** 30, "ops")[0], 422)
 
     def test_large_days_stay_exact(self):
         big = 9007199254740993

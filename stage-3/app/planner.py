@@ -24,7 +24,7 @@ from .packages import sort_key, split_key
 HORIZON = 21
 TRIES = 3                 # versions tried for a target group when looking for good alternatives
 NODES = 60                # search nodes spent on one such try
-EXHAUSTIVE_NODES = 20000  # search nodes allowed when proving that no set fits (rule 4)
+EXHAUSTIVE_NODES = 200000  # search nodes allowed when proving that no set fits (rule 4); a safety net
 
 
 def multiplier(advisory):
@@ -134,6 +134,7 @@ class _Deployment:
                 self.reverse.setdefault(dep_key, []).append((key, low, high))
         self.failed = None     # (epoch, slots left) of the last exhaustive search that found nothing
         self._newer = {}
+        self._classes = {}
         self._component = {}
 
     def newer(self, package):
@@ -175,15 +176,32 @@ class _Deployment:
                     return holder, dep_key, low, high
         return None
 
-    def fits(self, package, version, chosen):
-        """Whether the release's own requirements hold if the deployment ran the plan's upgrades,
-        `chosen` and the release (a quick test that leaves out what later upgrades may still fix)."""
-        moves, running = self.moves, self.running
-        for dep_key, low, high in self.requires.get((package, version), ()):
-            have = chosen.get(dep_key) or moves.get(dep_key) or running.get(dep_key)
-            if have is None or (low is not None and have < low) or (high is not None and have >= high):
-                return False
-        return True
+    def violations(self, chosen):
+        """Every requirement that does not hold once `chosen` joins the plan's upgrades of this
+        deployment, as (requiring package, required package, low, high)."""
+        moves = {**self.moves, **chosen} if self.moves else chosen
+        running, requires, found = self.running, self.requires, []
+        for key, version in moves.items():
+            for dep_key, low, high in requires.get((key, version), ()):
+                have = moves.get(dep_key) or running.get(dep_key)
+                if have is None or (low is not None and have < low) or (high is not None and have >= high):
+                    found.append((key, dep_key, low, high))
+        for dep_key, version in moves.items():
+            for holder, low, high in self.reverse.get(dep_key, ()):
+                if holder not in moves and ((low is not None and version < low)
+                                            or (high is not None and version >= high)):
+                    found.append((holder, dep_key, low, high))
+        return found
+
+    def classes(self, package):
+        """The releases the deployment may move `package` to, grouped so that releases of one group
+        are interchangeable for a search (see `signature`): [[release, ...] newest first, ...]."""
+        if package not in self._classes:
+            groups = {}
+            for version in self.newer(package):
+                groups.setdefault(self.signature(package, version), []).append(version)
+            self._classes[package] = list(groups.values())
+        return self._classes[package]
 
     def signature(self, package, version):
         """Two releases with the same signature behave the same in a search: they require the same
@@ -201,17 +219,22 @@ class _Alternative:
 
 
 class _Search:
-    """One search for a set of upgrades of a deployment (see `_Plan.find_set`)."""
+    """One search for a set of upgrades of a deployment (see `_Plan.find_set`).
+
+    Every requirement that does not hold must be mended by moving the required package into its
+    range or the requiring package to another release. The search takes the broken requirement
+    with the fewest ways to mend it, gives up on a branch as soon as some broken requirement has
+    none, only tries one release of each group of interchangeable releases, and never spends more
+    slots than are left."""
 
     def __init__(self, plan, ctx, budget):
         self.plan, self.ctx, self.budget = plan, ctx, budget
         self.seen, self.spent, self.left = set(), 0, plan.left()
-        self.guided = budget < EXHAUSTIVE_NODES
+        self.thorough = budget >= EXHAUSTIVE_NODES   # weigh every broken requirement, not just the first
 
     def run(self, package, version):
-        plan = self.plan
-        start = int(plan.unit(self.ctx.dep_id, package, version) not in plan.taken)
-        return self.search({package: version}, start) if start <= self.left else None
+        cost = self.plan.price(self.ctx.dep_id, package, version)
+        return self.search({package: version}, cost) if cost <= self.left else None
 
     def search(self, chosen, cost):
         signature = frozenset(chosen.items())
@@ -219,28 +242,47 @@ class _Search:
             return None
         self.seen.add(signature)
         self.spent += 1
-        ctx, plan = self.ctx, self.plan
-        problem = ctx.broken(chosen)
-        if problem is None:
+        broken = self.ctx.violations(chosen)
+        if not broken:
             return dict(chosen)
-        holder, required, low, high = problem
-        unit, taken, dep_id = plan.unit, plan.taken, ctx.dep_id
-        if required not in chosen and required not in ctx.moves:
-            for target in ctx.newer(required):
-                if inside(target, low, high) and (not self.guided or ctx.fits(required, target, chosen)):
-                    more = cost + (unit(dep_id, required, target) not in taken)
-                    if more <= self.left:
-                        found = self.search({**chosen, required: target}, more)
-                        if found:
-                            return found
-        if holder not in chosen and holder not in ctx.moves:
-            for target in ctx.newer(holder):
-                more = cost + (unit(dep_id, holder, target) not in taken)
-                if more <= self.left and (not self.guided or ctx.fits(holder, target, chosen)):
-                    found = self.search({**chosen, holder: target}, more)
-                    if found:
-                        return found
+        best = None
+        for holder, required, low, high in broken:
+            ways = self.mend(chosen, cost, holder, required, low, high)
+            if not ways:
+                return None
+            if best is None or len(ways) < len(best):
+                best = ways
+            if not self.thorough:
+                break
+        for package, version, more in best:
+            found = self.search({**chosen, package: version}, cost + more)
+            if found:
+                return found
         return None
+
+    def mend(self, chosen, cost, holder, required, low, high):
+        """(package, release, extra slots) that could mend one broken requirement."""
+        ctx, plan, ways = self.ctx, self.plan, []
+        if required not in chosen and required not in ctx.moves and required in ctx.running:
+            for members in ctx.classes(required):
+                if inside(members[0], low, high):
+                    self.offer(ways, required, members, cost)
+        if holder not in chosen and holder not in ctx.moves:
+            for members in ctx.classes(holder):
+                self.offer(ways, holder, members, cost)
+        return ways
+
+    def offer(self, ways, package, members, cost):
+        """Add the cheapest release of an interchangeable group, if it fits the slots left."""
+        plan, dep_id = self.plan, self.ctx.dep_id
+        pick, more = members[0], plan.price(dep_id, package, members[0])
+        if more and self.thorough and not package.startswith("plain/"):
+            for version in members:
+                if plan.price(dep_id, package, version) == 0:
+                    pick, more = version, 0
+                    break
+        if cost + more <= self.left:
+            ways.append((package, pick, more))
 
 
 class _Plan:
@@ -253,6 +295,10 @@ class _Plan:
 
     def unit(self, dep_id, package, version):
         return ("p", dep_id, package) if package.startswith("plain/") else ("s", package, version)
+
+    def price(self, dep_id, package, version):
+        """Slots the upgrade takes on top of what the plan has taken: 0 or 1."""
+        return int(self.unit(dep_id, package, version) not in self.taken)
 
     def units(self, dep_id, moves):
         return frozenset(self.unit(dep_id, package, version) for package, version in moves.items())

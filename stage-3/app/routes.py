@@ -201,7 +201,9 @@ def _as_of(state, query):
     text = _single(query, "as_of")
     if text is None:
         return None
-    day = int(text) if re.fullmatch(r"0|[1-9][0-9]{0,30}", text) else -1
+    # a day with more digits than the highest accepted day is past it; no need to turn it into a number
+    plausible = re.fullmatch(r"0|[1-9][0-9]*", text) and len(text) <= len(str(state.day))
+    day = int(text) if plausible else -1
     if not state.history_floor <= day <= state.day:
         raise invalid("as_of must be a day from %d to %d" % (state.history_floor, state.day))
     return day
