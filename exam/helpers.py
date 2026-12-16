@@ -8,6 +8,7 @@ AUTO = object()
 NORMALIZE = True   # stage-1 regression tests ignore '"ecosystem": "plain"' (stage 2 adds it to every record)
 
 
+STRIP4 = True      # stage-1..3 tests ignore stage-4 additions: null amended_day, withdrawn_day, accepted_until
 STRIP3 = True      # stage-1/2 regression tests ignore stage-3 additions: "via" on exposures and an empty "requires"
 
 
@@ -16,6 +17,14 @@ def _strip_plain(x):
         return {k: _strip_plain(v) for k, v in x.items() if not (k == "ecosystem" and v == "plain")}
     if isinstance(x, list):
         return [_strip_plain(v) for v in x]
+    return x
+
+
+def _strip4(x):
+    if isinstance(x, dict):
+        return {k: _strip4(v) for k, v in x.items() if not (k in ("amended_day", "withdrawn_day", "accepted_until") and v is None)}
+    if isinstance(x, list):
+        return [_strip4(v) for v in x]
     return x
 
 
@@ -70,6 +79,8 @@ def call(method, path, tok=None, body=None, key=AUTO, raw=None, headers=None):
             j = _strip_plain(j)
         if STRIP3:
             j = _strip3(j)
+        if STRIP4:
+            j = _strip4(j)
     call.last_elapsed = r.elapsed.total_seconds()
     return r.status_code, j
 

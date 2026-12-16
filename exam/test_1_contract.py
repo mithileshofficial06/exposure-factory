@@ -170,22 +170,22 @@ def test_check_order(env):
     expect(call("POST", "/advisories/nope/exploited", FEED, {"bogus": 1}), 404, "not_found")
     expect(call("POST", "/deployments/nope/changes", OPS, {"bogus": 1}), 404, "not_found")
     # body before stale_time
-    expect(release("a", "1.0.0", 10), 201)
+    expect(release("a", "1.0.0", 40), 201)
     expect(call("POST", "/releases", FEED, {"package": "a", "version": "1.x", "day": 1}), 422, "validation_failed")
-    # stale_time before state (unknown release, duplicate release)
+    # stale_time before state (unknown release, duplicate release); a scan may lag up to 14 days (stage 4)
     expect(scan("d1", [("nolib", "1.0.0")], 2), 409, "stale_time")
     expect(release("a", "1.0.0", 2), 409, "stale_time")
-    expect(scan("d1", [("nolib", "1.0.0")], 10), 409, "unknown_release")
-    expect(release("a", "1.0.0", 10), 409, "already_released")
+    expect(scan("d1", [("nolib", "1.0.0")], 40), 409, "unknown_release")
+    expect(release("a", "1.0.0", 40), 409, "already_released")
 
 
 # ---------------------------------------------------------------- days
 
 def test_stale_time_rules(env):
     """A request whose day is lower than the highest day the service has accepted is refused with 409 stale_time, changing nothing."""
-    expect(release("a", "1.0.0", 10), 201)
-    expect(release("a", "1.1.0", 9), 409, "stale_time")
-    expect(release("a", "1.1.0", 10), 201)  # equal is not lower
+    expect(release("a", "1.0.0", 40), 201)
+    expect(release("a", "1.1.0", 39), 409, "stale_time")
+    expect(release("a", "1.1.0", 40), 201)  # equal is not lower
     expect(release("a", "1.2.0", 0), 409, "stale_time")
     expect(advisory("A1", "a", [rng()], 1, 1, 3), 409, "stale_time")
     expect(call("GET", "/advisories/A1", OPS), 404, "not_found")

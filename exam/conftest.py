@@ -2,7 +2,7 @@ import os, subprocess, time, socket, uuid, json
 import httpx
 import pytest
 
-SRC = os.environ.get("EXAM_SRC", r"D:\Projects\2-In-Progress\exposure-factory\stage-3")
+SRC = os.environ.get("EXAM_SRC", r"D:\Projects\2-In-Progress\exposure-factory\stage-4")
 EXT_URL = os.environ.get("EXAM_URL")  # use an already running service (no restart tests)
 
 T1, T2, FEED, SCAN, OPS = "tok-team-1", "tok-team-2", "tok-feed", "tok-scan", "tok-ops"
@@ -28,8 +28,8 @@ class Server:
             self.url = EXT_URL.rstrip("/")
             return
         ctx = ctx or SRC
-        if not os.path.exists(os.path.join(ctx, "Dockerfile")) and os.path.exists(os.path.join(ctx, "stage-3", "Dockerfile")):
-            ctx = os.path.join(ctx, "stage-3")
+        if not os.path.exists(os.path.join(ctx, "Dockerfile")) and os.path.exists(os.path.join(ctx, "stage-4", "Dockerfile")):
+            ctx = os.path.join(ctx, "stage-4")
         self.tag = "exam-exposure:%s" % uuid.uuid4().hex[:8]
         b = subprocess.run(["docker", "build", "-t", self.tag, ctx], capture_output=True, text=True)
         if b.returncode != 0:
