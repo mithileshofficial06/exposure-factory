@@ -118,6 +118,7 @@ def export_steps(state):
         ("late_floor", lambda: [canonical(state.late_floor)]),
         ("log_days", lambda: [canonical(state.log_days)]),
         ("baseline_open", lambda: [canonical(state.baseline_open)]),
+        ("baseline_closed", lambda: [canonical(state.baseline_closed)]),
         ("scans", lambda: _scans_chunks(state)),
         ("changes", lambda: [canonical({d: [{"day": day, "seq": seq, "criticality": crit, "windows": windows}
                                             for day, seq, crit, windows in state.deployments[d]["change_log"]]
@@ -373,8 +374,11 @@ def _load_exposures(state, items):
 
 
 def _open_facts(state):
-    """Facts for the exposures that hold now, as of the baseline request."""
+    """Facts for the exposures that hold now, as of the baseline request. A document may not hold the scans
+    that came before its last one (one made after an import of an older document does not), so what it says
+    was open stays open from the day it says when a late scan has the history worked out again."""
     for dep_id, exposures in state.exposures.items():
+        state.baseline_open[dep_id] = {adv_id: opened for adv_id, (opened, _) in exposures.items()}
         for adv_id, (opened, _) in exposures.items():
             if opened > state.day:
                 raise ValueError("an exposure opened after the document's day")
@@ -388,10 +392,7 @@ def _baseline_history(state):
         if dep["last_scan_day"] is not None:
             state.log_scan(dep, dep["last_scan_day"])
     _open_facts(state)
-    # the document does not hold the scans that came before its last one: what it says was open stays
-    # open from the day it says, when a late scan has the history worked out again
-    for dep_id, exposures in state.exposures.items():
-        state.baseline_open[dep_id] = {adv_id: opened for adv_id, (opened, _) in exposures.items()}
+
 
 
 def _load_old_history(state, history):
@@ -414,11 +415,12 @@ def _load_old_history(state, history):
             raise ValueError("a closed exposure is inconsistent")
         state.facts.setdefault(item["deployment_id"], {}).setdefault(item["advisory_id"], []).append(
             [opened, closed, 0, None])
+        state.baseline_closed.setdefault(item["deployment_id"], []).append([item["advisory_id"], opened, closed])
         state.facts_changed(item["deployment_id"])
 
 
 def _load_history(state, history):
-    schema.obj(history, ("floor", "known_floor", "late_floor", "log_days", "baseline_open", "scans", "changes",
+    schema.obj(history, ("floor", "known_floor", "late_floor", "log_days", "baseline_open", "baseline_closed", "scans", "changes",
                          "facts", "acceptances"))
     if not isinstance(history["baseline_open"], dict):
         raise ValueError("baseline_open is an object")
@@ -427,6 +429,15 @@ def _load_history(state, history):
                 a not in state.advisories or type(d) is not int or d < 0 for a, d in opened.items()):
             raise ValueError("baseline_open is not valid")
         state.baseline_open[dep_id] = dict(opened)
+    closed = history["baseline_closed"]
+    if not isinstance(closed, dict):
+        raise ValueError("baseline_closed is an object")
+    for dep_id, spans in closed.items():
+        if dep_id not in state.deployments or not isinstance(spans, list) or any(
+                not isinstance(x, list) or len(x) != 3 or x[0] not in state.advisories
+                or type(x[1]) is not int or type(x[2]) is not int or not 0 <= x[1] < x[2] for x in spans):
+            raise ValueError("baseline_closed is not valid")
+        state.baseline_closed[dep_id] = [list(x) for x in spans]
     state.history_floor = schema.day(history["floor"])
     state.known_floor = schema.day(history["known_floor"])
     state.late_floor = schema.day(history["late_floor"])

@@ -391,6 +391,81 @@ print(json.dumps(c.call("GET", "/_test/export")[1]))
         self.assertEqual(c.post("/deployments/d1/scans", "scan", {"day": 5, "packages": []})[0], 200)
 
 
+CHAIN = """
+import json, sys
+sys.path.insert(0, %r)
+from tests.harness import Client
+c = Client()
+incoming = sys.stdin.read()
+if incoming.strip():
+    assert c.call("POST", "/_test/import", body=json.loads(incoming))[0] == 204
+else:
+    c.reset({"teams": [{"team_id": "t1", "token": "tt1"}, {"team_id": "t2", "token": "tt2"}],
+             "deployments": [{"deployment_id": "d%%d" %% i, "team_id": "t1", "criticality": 3, "windows": [0, 3]}
+                             for i in (1, 2, 3)], "feed_token": "feed", "scanner_token": "scan", "ops_token": "ops"})
+    for v in ("1.0.0", "1.1.0"):
+        c.post("/releases", "feed", {"package": "libz", "version": v, "day": 0}, key="rel" + v)
+    c.post("/releases", "feed", {"package": "side", "version": "1.0.0", "day": 0}, key="side")
+    c.post("/advisories", "feed", {"advisory_id": "A1", "package": "libz", "severity": 95, "likelihood": 5, "day": 0,
+           "ranges": [{"introduced": None, "fixed": "1.1.0"}]}, key="adv")
+    def scan(dep, day, *packages):
+        c.post("/deployments/%%s/scans" %% dep, "scan", {"day": day, "packages": [
+            {"package": p, "version": v} for p, v in packages]}, key="s%%s%%d" %% (dep, day))
+    scan("d1", 1, ("libz", "1.0.0")); scan("d2", 1, ("libz", "1.0.0")); scan("d3", 2, ("libz", "1.0.0"))
+    scan("d1", 3, ("libz", "1.0.0"), ("side", "1.0.0")); scan("d2", 4, ("libz", "1.1.0"))
+    c.post("/releases", "feed", {"package": "later", "version": "1.0.0", "day": 5}, key="later")
+print(json.dumps(c.call("GET", "/_test/export")[1]))
+"""
+
+
+def through(stage, document=None):
+    folder = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", stage))
+    if not os.path.isdir(folder):
+        raise unittest.SkipTest("%s sources not present" % stage)
+    out = subprocess.run([sys.executable, "-c", CHAIN % folder], input=json.dumps(document) if document else "",
+                         capture_output=True, text=True, cwd=folder, check=True).stdout
+    return json.loads(out)
+
+
+class EveryRouteIntoStageFourTest(unittest.TestCase):
+    ROUTES = (("stage-1",), ("stage-2",), ("stage-3",), ("stage-1", "stage-3"), ("stage-2", "stage-3"),
+              ("stage-1", "stage-2", "stage-3"))
+
+    def test_late_scan_on_the_documents_day_keeps_what_was_open(self):
+        for route in self.ROUTES:
+            document = None
+            for stage in route:
+                document = through(stage, document)
+            closed_known = route == ("stage-3",)
+            c = Client()
+            self.assertEqual(c.call("POST", "/_test/import", body=document)[0], 204, route)
+            c.post("/releases", "feed", {"package": "later", "version": "2.0.0", "day": 6})
+
+            def rows(query=""):
+                return {(r[0], r[1]): (r[3], r[4]) for r in listed(c, query)[1]}
+            want = {("d1", "A1"): (1, 8), ("d3", "A1"): (2, 9)}
+            self.assertEqual(rows(), want, route)
+            self.assertEqual(c.post("/deployments/d1/scans", "scan", {"day": 5, "packages": [
+                {"package": "libz", "version": "1.0.0"}]})[0], 200, route)
+            for query in ("", "?as_of=5", "?as_of=6", "?as_of=6&known=6"):
+                self.assertEqual(rows(query), want, (route, query))
+            if closed_known:
+                self.assertEqual(rows("?as_of=2"), {("d1", "A1"): (1, 8), ("d2", "A1"): (1, 8), ("d3", "A1"): (2, 9)}, route)
+                self.assertEqual(rows("?as_of=4"), want, route)
+            # a late scan of another deployment, then an export of stage 4 and its re-import
+            self.assertEqual(c.post("/deployments/d3/scans", "scan", {"day": 5, "packages": [
+                {"package": "libz", "version": "1.0.0"}, {"package": "side", "version": "1.0.0"}]})[0], 200)
+            again = Client()
+            self.assertEqual(again.call("POST", "/_test/import", body=c.call("GET", "/_test/export")[1])[0], 204, route)
+            self.assertEqual({(r[0], r[1]): (r[3], r[4]) for r in listed(again, "?as_of=5")[1]}, want, route)
+            self.assertEqual(again.post("/deployments/d1/scans", "scan", {"day": 6, "packages": [
+                {"package": "libz", "version": "1.1.0"}]})[0], 200)
+            self.assertEqual({(r[0], r[1]) for r in listed(again)[1]}, {("d3", "A1")}, route)
+            self.assertEqual({(r[0], r[1]): (r[3], r[4]) for r in listed(again, "?as_of=5")[1]}, want, route)
+            self.assertEqual(again.post("/deployments/d1/scans", "scan", {"day": 4, "packages": []},
+                                        key="too-late-%d" % len(route))[1]["error"]["code"], "stale_time")
+
+
 class ImportTest(unittest.TestCase):
     SCRIPT = """
 import json, sys

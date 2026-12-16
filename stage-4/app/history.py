@@ -44,6 +44,7 @@ class History:
         self.facts_json = {}         # dep_id -> (fact revision, the facts as canonical text), for exports
         self.accepts = {}            # (dep_id, advisory_id) -> [(from, until, seq)]
         self.accepted_by_dep = {}    # dep_id -> {advisory_id}
+        self.baseline_closed = {}    # dep_id -> [[advisory_id, start, end]] exposures an imported document says had closed
         self.baseline_open = {}      # dep_id -> {advisory_id -> opened day} of exposures open at an import
         self.known_floor = 0         # `known` may not be earlier than this (an import has no earlier requests)
         self.late_floor = 0          # a scan may not be dated earlier than this (after an import)
@@ -254,6 +255,10 @@ class History:
                         intervals.setdefault(adv_id, []).append((begin, day))
         for adv_id, begin in started.items():
             intervals.setdefault(adv_id, []).append((begin, None))
+        for adv_id, start, end in self.baseline_closed.get(dep_id, ()):
+            spans = intervals.setdefault(adv_id, [])
+            if not any(a < end and start < (b if b is not None else float("inf")) for a, b in spans):
+                spans.append((start, end))
         self._replace_facts(dep_id, intervals, seq)
 
     def _replace_facts(self, dep_id, intervals, seq):
