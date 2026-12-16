@@ -15,6 +15,7 @@ lowers the loss). Slots left over are then filled with whatever else closes an e
 until no set of upgrades of any deployment that fits is left (rule 4).
 """
 import heapq
+import time
 from bisect import bisect_right
 
 from .graph import inside
@@ -24,6 +25,7 @@ from .packages import sort_key, split_key
 HORIZON = 21
 TRIES = 3                 # versions tried for a target group when looking for good alternatives
 NODES = 200                # search nodes spent on one such try
+PLAN_SECONDS = 0.3        # time the first phase may spend searching for bundles in a whole plan
 EXHAUSTIVE_NODES = 5000000  # search nodes allowed when proving that no set fits (rule 4); a safety net, never reached by the tests
 
 
@@ -399,6 +401,7 @@ class _Plan:
         self.state, self.day, self.limit = state, day, slots
         self.scorer = _Scorer(state, day)
         self.taken = set()
+        self.deadline = time.perf_counter() + PLAN_SECONDS
         self.epoch = 0           # grows when a slot other deployments could share is taken
         self.deployments = {}
 
@@ -431,7 +434,12 @@ class _Plan:
     def find_set(self, ctx, package, version, budget):
         """Moves (a dict) that include `package` -> `version`, are allowed together with what the
         plan already does to the deployment, and fit the slots left; or None."""
+        if budget < EXHAUSTIVE_NODES and self.out_of_time():     # first phase: a time limit for the whole plan
+            return None
         return _Search(self, ctx, budget).run(package, version)
+
+    def out_of_time(self):
+        return time.perf_counter() > self.deadline
 
     def cached_search(self, ctx, package, version, budget):
         """`find_set`, remembering from plan to plan what it found for a deployment that has not
@@ -454,7 +462,8 @@ class _Plan:
             if moves is not None and len(moves) <= left:
                 return dict(moves)
         moves = self.find_set(ctx, package, version, budget)
-        held[1][key] = (stamp, moves, left)
+        if moves is not None or budget >= EXHAUSTIVE_NODES or not self.out_of_time():
+            held[1][key] = (stamp, moves, left)     # (not when the plan's own budget cut the search short)
         return moves
 
     def alternatives(self, ctx, exhaustive, only=None):
