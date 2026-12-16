@@ -25,7 +25,7 @@ from .packages import sort_key, split_key
 HORIZON = 21
 TRIES = 3                 # versions tried for a target group when looking for good alternatives
 NODES = 200                # search nodes spent on one such try
-PLAN_SECONDS = 0.4        # time the first phase may spend searching for bundles in a whole plan
+PLAN_SECONDS = 0.2        # time the first phase may spend searching for bundles in a whole plan
 EXHAUSTIVE_NODES = 5000000  # search nodes allowed when proving that no set fits (rule 4); a safety net, never reached by the tests
 
 
