@@ -757,3 +757,39 @@ def test_history_survives_restart(env):
     env.kill9(); env.start()
     assert answers(top) == before
     expect(rawcall("GET", "/exposures?as_of=%d" % (top + 1), OPS), 422, "validation_failed")
+
+
+def test_plan_large_bundle_is_found(env):
+    """A plan's upgrades take fewer than slots slots only when no set of upgrades of one deployment, which rule 3 allows to be added to the plan together, would close an open exposure (a library and six clients take seven slots, among many releases)."""
+    reset(bigcfg(1, windows=list(range(7))))
+    d = Day()
+    names = ["client%d" % i for i in range(6)]
+    for v in ("1.0.0", "1.1.0"):
+        expect(relr("plain", "lib", v, d()), 201)
+    for c in names:
+        expect(relr("plain", c, "1.0.0", d(), [req("lib", None, "1.1.0")]), 201)
+    for v in ("2.0.0", "3.0.0"):
+        expect(relr("plain", names[0], v, d(), [req("lib", "1.1.0", None)]), 201)
+    for c in names[1:-1]:
+        for m in range(15):
+            expect(relr("plain", c, "2.%d.0" % m, d(), [req("lib", "1.1.0", None)]), 201)
+    expect(relr("plain", names[-1], "2.0.0", d(), [req("lib", "1.1.0", None), req(names[0], "2.0.0", "3.0.0")]), 201)
+    expect(adv("A", "plain", "lib", [rng(None, "1.1.0")], 80, 5, d()), 201)
+    expect(scn("d000", [("plain", p, "1.0.0") for p in ["lib"] + names], d()), 200)
+    assert len(all_expos()) == 1
+    p = expect(plan2(d(), 7), 201)["plan"]
+    got = {u["package"]: u["version"] for u in p["upgrades"]}
+    assert len(p["upgrades"]) == 7 and set(got) == set(names) | {"lib"}, p
+    assert got["lib"] == "1.1.0" and got[names[0]] == "2.0.0" and got[names[-1]] == "2.0.0"
+
+
+def test_as_of_with_huge_days(env):
+    """as_of: a day, an integer from 0 to the highest accepted day (days are exact integers of any size)."""
+    for big in (10 ** 31, 10 ** 40 + 7):
+        expect(rel("plain", "libz", "1.%d.0" % (len(str(big))), big), 201)
+        assert expect(rawcall("GET", "/summary", OPS), 200)["day"] == big
+        assert expect(summ_as(big), 200)["day"] == big
+        assert expect(rawcall("GET", "/exposures?as_of=%d" % big, OPS), 200) == {"exposures": [], "has_more": False}
+        assert expect(dep_as("d1", big), 200)["deployment"]["deployment_id"] == "d1"
+        expect(summ_as(big + 1), 422, "validation_failed")
+        assert expect(summ_as(big - 1), 200)["day"] == big - 1
