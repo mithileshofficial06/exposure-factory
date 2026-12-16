@@ -207,6 +207,26 @@ class KnownTest(unittest.TestCase):
         self.assertEqual(Client().call("POST", "/_test/import", body=bad)[0], 422)
 
 
+class WarmExportTest(unittest.TestCase):
+    def test_a_stepwise_build_equals_a_cold_one_and_is_dropped_when_a_request_intervenes(self):
+        from app import snapshot
+        c = KnownTest().build()
+        service = c.service
+        service._warm_once()
+        warm = service.state.export_cache
+        self.assertEqual(warm[0], service.state.revision)
+        service.state.export_cache = None
+        cold = snapshot.export(service.state)
+        self.assertEqual(b"".join(warm[1]), b"".join(cold))
+        # a request while the build is half done: the build is dropped, the next export is complete and fresh
+        service.state.export_cache = None
+        steps = snapshot.export_steps(service.state)
+        next(steps)
+        c.post("/releases", "feed", {"package": "later", "version": "1.0.0", "day": 30})
+        self.assertIn(b"later", b"".join(snapshot.export(service.state)))
+        self.assertIn("later", json.dumps(c.call("GET", "/_test/export")[1]))
+
+
 class AcceptanceTest(unittest.TestCase):
     def build(self):
         c = setup()

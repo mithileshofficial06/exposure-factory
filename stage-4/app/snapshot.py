@@ -43,55 +43,93 @@ _PLACEHOLDER = re.compile(r'"@@(\w+)@@"')
 
 
 def export(state):
-    """The sealed document as a list of byte chunks (their join is the JSON text).
-
-    The two largest parts, the answers kept for repeated requests and the scans of the past, are
-    kept as canonical text as they happen and only joined here; the seal is hashed over the chunks
-    without joining them; and the result is kept until the next request changes the state."""
+    """The sealed document as a list of byte chunks (their join is the JSON text)."""
     cached = state.export_cache
     if cached is not None and cached[0] == state.revision:
         return cached[1]
+    steps = export_steps(state)
+    try:
+        while True:
+            next(steps)
+    except StopIteration as done:
+        state.export_cache = (state.revision, done.value)
+        return done.value
+
+
+def export_steps(state):
+    """Builds the sealed document one piece at a time: a generator that yields after each piece and
+    returns the list of byte chunks (their join is the JSON text). The pieces must all be built from the
+    same state: whoever pauses between them has to check that the state has not changed.
+
+    The two largest parts, the answers kept for repeated requests and the scans of the past, are
+    kept as canonical text as they happen and only joined here; the seal is hashed over the chunks as they
+    are made, without joining them."""
     state.flush_facts()
-    doc = {
-        "format": FORMAT_4,
-        "day": state.day,
-        "reset": _reset_section(state) if state.initialised else None,
-        "seen_tokens": sorted(state.seen_tokens),
-        "scans": [{"deployment_id": d, "last_scan_day": state.deployments[d]["last_scan_day"],
-                   "packages": state.deployment_view(d)["packages"]}
-                  for d in state.deployment_order],
-        "freezes": [{"deployment_id": d, "from": start, "until": until}
-                    for d in state.deployment_order for start, until in state.deployments[d]["freezes"]],
-        "releases": [{**_package_record(package, state.release_text[(package, version)]),
-                      "requires": state.release_requires_text[(package, version)]}
-                     for package in sorted(state.releases, key=sort_key)
-                     for version in state.releases[package]],
-        "yanks": [_package_record(package, state.release_text[(package, version)])
-                  for package, version in sorted(state.yanked, key=lambda y: (sort_key(y[0]), y[1]))],
-        "advisories": [_advisory_record(state, a) for a in state.advisories.values()],
-        "exposures": [{"deployment_id": d, "advisory_id": a, "opened_day": o, "fix_by": f}
-                      for d, exps in sorted(state.exposures.items()) for a, (o, f) in sorted(exps.items())],
-        "plans": "@@plans@@",
-        "history": _history_section(state),
-        "idempotency": "@@idempotency@@",
-    }
-    small = {
-        "plans": "[" + ",".join(state.plan_json[d] for d in sorted(state.plan_json)) + "]",
-        "facts": _facts_text(state),
-    }
-    big = {"idempotency": [b"["] + state.idempotency_json.chunks() + [b"]"], "scans": _scans_chunks(state)}
-    parts = _PLACEHOLDER.split(canonical(doc))     # text, name, text, name, ..., text
-    chunks = [parts[0].encode()]
-    for name, text in zip(parts[1::2], parts[2::2]):
-        chunks += big[name] if name in big else [small[name].encode()]
-        chunks.append(text.encode())
-    chunks[-1] = chunks[-1][:-1]                      # the closing brace comes after the seal
-    seal = hmac.new(_KEYS[FORMAT_4], digestmod=hashlib.sha256)
-    for chunk in chunks:
-        seal.update(chunk)
-    seal.update(b"}")
+    chunks, seal = [], hmac.new(_KEYS[FORMAT_4], digestmod=hashlib.sha256)
+
+    def emit(*pieces):
+        for piece in pieces:
+            data = piece.encode() if isinstance(piece, str) else piece
+            chunks.append(data)
+            seal.update(data)
+
+    def section(items, close=True):
+        """A JSON object whose keys come sorted: items is [(key, producer)], producer() gives text or bytes
+        (a producer that is a list stands for a nested object)."""
+        emit("{")
+        for number, (key, produce) in enumerate(sorted(items, key=lambda item: item[0])):
+            emit(("," if number else "") + json.dumps(key) + ":")
+            if isinstance(produce, list):      # a nested object
+                yield from section(produce)
+            else:
+                emit(*produce())
+            yield
+        if close:
+            emit("}")
+
+    top = [
+        ("format", lambda: [canonical(FORMAT_4)]),
+        ("day", lambda: [canonical(state.day)]),
+        ("reset", lambda: [canonical(_reset_section(state) if state.initialised else None)]),
+        ("seen_tokens", lambda: [canonical(sorted(state.seen_tokens))]),
+        ("scans", lambda: [canonical([
+            {"deployment_id": d, "last_scan_day": state.deployments[d]["last_scan_day"],
+             "packages": state.deployment_view(d)["packages"]} for d in state.deployment_order])]),
+        ("freezes", lambda: [canonical([
+            {"deployment_id": d, "from": start, "until": until}
+            for d in state.deployment_order for start, until in state.deployments[d]["freezes"]])]),
+        ("releases", lambda: [canonical([
+            {**_package_record(package, state.release_text[(package, version)]),
+             "requires": state.release_requires_text[(package, version)]}
+            for package in sorted(state.releases, key=sort_key) for version in state.releases[package]])]),
+        ("yanks", lambda: [canonical([
+            _package_record(package, state.release_text[(package, version)])
+            for package, version in sorted(state.yanked, key=lambda y: (sort_key(y[0]), y[1]))])]),
+        ("advisories", lambda: [canonical([_advisory_record(state, a) for a in state.advisories.values()])]),
+        ("exposures", lambda: [canonical([
+            {"deployment_id": d, "advisory_id": a, "opened_day": o, "fix_by": f}
+            for d, exps in sorted(state.exposures.items()) for a, (o, f) in sorted(exps.items())])]),
+        ("plans", lambda: ["[" + ",".join(state.plan_json[d] for d in sorted(state.plan_json)) + "]"]),
+        ("idempotency", lambda: [b"["] + state.idempotency_json.chunks() + [b"]"]),
+    ]
+    history = [
+        ("floor", lambda: [canonical(state.history_floor)]),
+        ("known_floor", lambda: [canonical(state.known_floor)]),
+        ("late_floor", lambda: [canonical(state.late_floor)]),
+        ("log_days", lambda: [canonical(state.log_days)]),
+        ("scans", lambda: _scans_chunks(state)),
+        ("changes", lambda: [canonical({d: [{"day": day, "seq": seq, "criticality": crit, "windows": windows}
+                                            for day, seq, crit, windows in state.deployments[d]["change_log"]]
+                                        for d in state.deployment_order})]),
+        ("facts", lambda: [_facts_text(state)]),
+        ("acceptances", lambda: [canonical([
+            {"deployment_id": d, "advisory_id": a, "from": start, "until": until, "seq": seq}
+            for (d, a), entries in sorted(state.accepts.items()) for start, until, seq in entries])]),
+    ]
+    top.append(("history", history))
+    yield from section(top, close=False)
+    seal.update(b"}")                       # the closing brace comes after the seal
     chunks.append(b',"integrity":"%s"}' % seal.hexdigest().encode())
-    state.export_cache = (state.revision, chunks)
     return chunks
 
 

@@ -13,7 +13,7 @@ from .model import State, caller_kind
 from .planner import plan_upgrades
 
 
-WARM_AFTER = 1.0   # seconds without a request before the export is rebuilt
+WARM_AFTER = 0.3   # seconds without a request before the export is rebuilt
 
 
 class Service:
@@ -65,12 +65,28 @@ class Service:
             time.sleep(WARM_AFTER)
             if time.monotonic() - self.last_request < WARM_AFTER:
                 continue
+            self._warm_once()
+
+    def _warm_once(self):
+        """Build the export in small steps, taking the lock for one step at a time so that requests are
+        never held up for long. If a request changes anything meanwhile, the half-built document is dropped."""
+        with self.lock:
+            state = self.state
+            cache = state.export_cache
+            if not state.initialised or (cache is not None and cache[0] == state.revision):
+                return
+            revision, steps = state.revision, snapshot.export_steps(state)
+            gc.freeze()           # what the state holds now is long-lived: leave it to no collection
+        while True:
             with self.lock:
-                state = self.state
-                cache = state.export_cache
-                if state.initialised and (cache is None or cache[0] != state.revision):
-                    gc.freeze()           # what the state holds now is long-lived: leave it to no collection
-                    snapshot.export(state)
+                if self.state is not state or state.revision != revision:
+                    return
+                try:
+                    next(steps)
+                except StopIteration as done:
+                    state.export_cache = (revision, done.value)
+                    return
+            time.sleep(0.005)     # let a waiting request in
 
     # ---- entry point --------------------------------------------------
     def handle(self, method, target, headers, raw_body):
