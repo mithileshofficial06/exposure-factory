@@ -6,6 +6,7 @@ With --serve, starts an in-process HTTP server (this planner, or the job's start
 and plays against that instead. Needs the simulator and httpx (the dark-factory virtualenv).
 """
 import argparse
+import time
 import os
 import sys
 import tempfile
@@ -51,12 +52,24 @@ def main():
     profile, seeds = options.profile, [int(n) for n in options.seeds.split(",")]
     total = 0
     for seed in seeds:
+        slow = []
         http = world_1.Http(url, limit=options.limit or (120 if options.serve == "baseline" else world_1.REQUEST_LIMIT))
+        timed = http._timed
+
+        def watch(method, path, **kwargs):
+            started = time.perf_counter()
+            try:
+                return timed(method, path, **kwargs)
+            finally:
+                if time.perf_counter() - started > 0.5:
+                    slow.append((round(time.perf_counter() - started, 2), method, path))
+        http._timed = watch
         world = world_4.World(world_4.make_quarter(seed, profile=profile, **(world_4.largest(profile) if options.largest else {})), http, stage=4)
         http.reset(world.quarter["reset"])
         result = world.play()
         world_4.audit(world)
         total += result.loss
+        print("requests over 0.5 s:", sorted(slow, reverse=True)[:12])
         print("seed %d: loss %d slowest %.3fs calls %d" % (seed, result.loss, http.slowest, http.calls), flush=True)
     print("total", total)
 
