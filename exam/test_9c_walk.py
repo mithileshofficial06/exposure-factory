@@ -342,9 +342,10 @@ def test_import_of_a_stage_3_export(env):
         assert rawcall(m, path, tok, body, key=key) == resp, name
     expect(scn("d1", [("wren", "libz", "2.0.0")], 6), 409, "stale_time")      # even within 14 days
     expect(scn("d1", [("wren", "libz", "2.0.0")], 0), 409, "stale_time")
-    for D in range(0, H):
-        expect(rawcall("GET", "/exposures?as_of=%d&known=%d" % (D, H), OPS), 422, "validation_failed")
-        expect(sm4(D, H), 422, "validation_failed")
+    for K in range(0, H):
+        expect(rawcall("GET", "/exposures?as_of=%d&known=%d" % (K, K), OPS), 422, "validation_failed")
+        expect(sm4(K, K), 422, "validation_failed")
+    assert rawcall("GET", "/exposures?as_of=3&known=%d" % H, OPS)[0] == 200
     assert ex4(as_of=H, known=H) == es and expect(sm4(H, H), 200) == sum_
     expect(rel("plain", "bump", "1.0.0", 20), 201)
     expect(scn("d1", [("wren", "libz", "2.0.0")], 7), 200)                    # dated from the old highest day on: accepted
@@ -366,7 +367,7 @@ def story4():
     expect(scn("d2", [("wren", "libz", "1.0.0")], d()), 200)
     expect(amend("A2", d(), severity=80), 200)
     expect(accept("d1", "A2", d.d + 20, d()), 201)
-    expect(flag("A1", d(), since=3), 200)
+    expect(flag("A1", d(), since=6), 200)
     expect(rel("plain", "bump", "1.0.0", d(6)), 201)
     expect(scn("d2", [("wren", "libz", "1.1.0")], d.d - 9), 200)         # a late scan
     expect(amend("A1", d(), ranges=[rng(None, "2.0.0")]), 200)

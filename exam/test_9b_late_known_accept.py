@@ -136,12 +136,12 @@ def test_known_is_a_prefix_of_what_was_accepted(env):
     assert [x["opened_day"] for x in got] == [5, 8]
     assert sm4(8, 20)[1]["risk"] == (3 + 2) * 40
     g = ex4(as_of=8, known=21)
-    assert [x["fix_by"] for x in g] == [5 + 30, 8 + 30] and g[0]["exploited"] is False
+    assert [x["fix_by"] for x in g] == [5 + 90, 8 + 90] and g[0]["exploited"] is False       # day 8 as known: the amendment of day 21 is not part of day 8
     g = ex4(as_of=8, known=22)
-    assert all(x["exploited"] for x in g) and sm4(8, 22)[1]["risk"] == (3 + 2) * 90 * 10
+    assert all(x["exploited"] for x in g) and sm4(8, 22)[1]["risk"] == (3 + 2) * 40 * 10
     g = ex4(as_of=8, known=23)
     assert [x["accepted_until"] for x in g] == [None, None]            # the acceptance runs from day 23
-    g = ex4(as_of=25, known=23)
+    g = ex4(as_of=23, known=23)
     assert [x["accepted_until"] for x in g] == [40, None]
     assert ex4(as_of=8) == ex4(as_of=8, known=23) and sm4(8) == sm4(8, 23)
 
@@ -157,7 +157,7 @@ def test_acceptance_basics(env):
     expect(scn("d3", [("plain", "libz", "1.0.0")], 2), 200)
     j = expect(accept("d1", "A1", 40, 12), 201)
     assert j == {"acceptance": {"deployment_id": "d1", "advisory_id": "A1", "from": 12, "until": 40}}
-    assert summary()["day"] == 12
+    assert summ()["day"] == 12
     expect(accept("d1", "A1", 12, 12), 201)                              # until == day
     for body in ({"deployment_id": "d1", "advisory_id": "A2", "until": 11, "day": 12}, {"deployment_id": "d1", "advisory_id": "A2", "day": 12},
                  {"deployment_id": "d1", "until": 20, "day": 12}, {"advisory_id": "A2", "until": 20, "day": 12},

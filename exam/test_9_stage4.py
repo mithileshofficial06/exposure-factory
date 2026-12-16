@@ -140,9 +140,9 @@ def test_amendment_checks_and_idempotency(env):
     assert a1[0] == 200 and amend("A1", 5, severity=60, key="am") == a1
     expect(amend("A1", 5, severity=61, key="am"), 409, "idempotency_key_reuse")
     expect(withdraw("A1", 5, key="am"), 409, "idempotency_key_reuse")
-    assert summary()["day"] == 5
+    assert summ()["day"] == 5
     assert amend("A1", 5, severity=60, key="am") == a1            # replay is recognised before stale_time
-    expect(release("zz", "1.0.0", 9), 201)
+    expect(rel("plain", "zz", "1.0.0", 9), 201)
     assert amend("A1", 5, severity=60, key="am") == a1
     w1 = withdraw("A1", 10, key="wd")
     assert w1[0] == 200 and withdraw("A1", 10, key="wd") == w1
@@ -253,9 +253,9 @@ def test_flag_with_since(env):
     expect(rawcall("POST", "/advisories/A1/exploited", FEED, {"day": 30, "since": 20, "x": 1}), 422, "validation_failed")
     expect(flag("A1", 30, since=4), 409, "before_publication")
     expect(flag("A1", 30, since=0), 409, "before_publication")
-    assert get_adv("A1")["exploited_day"] is None and summary()["day"] == 5
+    assert get_adv("A1")["exploited_day"] is None and summ()["day"] == 5
     j = expect(flag("A1", 30, since=5), 200)["advisory"]            # since == published_day is allowed
-    assert j["exploited_day"] == 5 and summary()["day"] == 30
+    assert j["exploited_day"] == 5 and summ()["day"] == 30
     j = expect(flag("A2", 31, since=31), 200)["advisory"]
     assert j["exploited_day"] == 31
     j = expect(flag("A3", 32), 200)["advisory"]
