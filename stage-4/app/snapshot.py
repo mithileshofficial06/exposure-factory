@@ -51,6 +51,7 @@ def export(state):
     cached = state.export_cache
     if cached is not None and cached[0] == state.revision:
         return cached[1]
+    state.flush_facts()
     doc = {
         "format": FORMAT_4,
         "day": state.day,
@@ -130,7 +131,7 @@ def _facts_text(state):
         if not state.facts[dep_id]:
             continue
         cached = state.facts_json.get(dep_id)
-        if cached is None or cached[0] != state.fact_rev.get(dep_id, 0):
+        if cached is None or cached[0] != state.fact_rev.get(dep_id, 0):      # (nothing, after flush_facts)
             cached = state.facts_json[dep_id] = (state.fact_rev.get(dep_id, 0), canonical(state.facts[dep_id]))
         parts.append("%s:%s" % (json.dumps(dep_id), cached[1]))
     return "{" + ",".join(parts) + "}"
@@ -339,7 +340,7 @@ def _open_facts(state):
             if opened > state.day:
                 raise ValueError("an exposure opened after the document's day")
             state.facts.setdefault(dep_id, {}).setdefault(adv_id, []).append([opened, None, 0, None])
-            state.fact_rev[dep_id] = state.fact_rev.get(dep_id, 0) + 1
+            state.facts_changed(dep_id)
 
 
 def _baseline_history(state):
@@ -370,7 +371,7 @@ def _load_old_history(state, history):
             raise ValueError("a closed exposure is inconsistent")
         state.facts.setdefault(item["deployment_id"], {}).setdefault(item["advisory_id"], []).append(
             [opened, closed, 0, None])
-        state.fact_rev[item["deployment_id"]] = state.fact_rev.get(item["deployment_id"], 0) + 1
+        state.facts_changed(item["deployment_id"])
 
 
 def _load_history(state, history):
@@ -407,7 +408,7 @@ def _load_history(state, history):
                         or (seq_until is not None and (type(seq_until) is not int or not seq_from < seq_until < count)):
                     raise ValueError("malformed fact")
             state.facts.setdefault(dep_id, {})[adv_id] = [list(f) for f in facts]
-        state.fact_rev[dep_id] = 1
+        state.facts_changed(dep_id)
     alive = {(d, a): f for d, by in state.facts.items() for a, fs in by.items() for f in fs
              if f[3] is None and f[1] is None}
     if set(alive) != {(d, a) for d, by in state.exposures.items() for a in by} or any(

@@ -102,7 +102,6 @@ class State(History):
         self._via = {}
         self._via_past = {}
         self._summary_past = {}
-        self.facts_json = {}         # dep_id -> (fact revision, the facts as canonical text), for exports
 
     # ---- construction -------------------------------------------------
     @classmethod

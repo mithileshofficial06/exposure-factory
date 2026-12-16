@@ -15,12 +15,18 @@ first i+1 requests, so the cut for `known` is a bisection.
 """
 from bisect import bisect_right
 
+import json
+
 from .graph import tops
 from .packages import split_key
 from .rules import fix_window, in_ranges
 
 LATE = 14               # a scan may be dated this many days before the highest accepted day
 START, END, FROM, UNTIL = 0, 1, 2, 3     # fields of a fact
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
 def _by_day(entry):
@@ -34,6 +40,8 @@ class History:
         self.log_days = [0]          # the baseline (a reset, or an import) is request 0
         self.facts = {}              # dep_id -> {advisory_id -> [[start, end, seq_from, seq_until], ...]}
         self.fact_rev = {}           # dep_id -> grows with every change of its facts (export cache)
+        self.fact_dirty = set()      # deployments whose facts changed since their text was written
+        self.facts_json = {}         # dep_id -> (fact revision, the facts as canonical text), for exports
         self.accepts = {}            # (dep_id, advisory_id) -> [(from, until, seq)]
         self.accepted_by_dep = {}    # dep_id -> {advisory_id}
         self.known_floor = 0         # `known` may not be earlier than this (an import has no earlier requests)
@@ -113,10 +121,22 @@ class History:
         found.sort()
         return found
 
+    def facts_changed(self, dep_id):
+        self.fact_rev[dep_id] = self.fact_rev.get(dep_id, 0) + 1
+        self.fact_dirty.add(dep_id)
+
+    def flush_facts(self):
+        """Write out, as canonical text for exports, the facts of the deployments that changed (done as
+        requests are answered so that an export has nothing left to do for them)."""
+        for dep_id in self.fact_dirty:
+            if dep_id in self.facts:
+                self.facts_json[dep_id] = (self.fact_rev.get(dep_id, 0), canonical(self.facts[dep_id]))
+        self.fact_dirty.clear()
+
     # ---- keeping facts ------------------------------------------------
     def _open_fact(self, dep_id, adv_id, start, seq):
         self.facts.setdefault(dep_id, {}).setdefault(adv_id, []).append([start, None, seq, None])
-        self.fact_rev[dep_id] = self.fact_rev.get(dep_id, 0) + 1
+        self.facts_changed(dep_id)
 
     def _close_fact(self, dep_id, adv_id, end, seq):
         """The open interval of the pair ends at `end`: the open fact stops being true and, when the
@@ -126,7 +146,7 @@ class History:
                 fact[UNTIL] = seq
                 if fact[START] < end:
                     self.facts[dep_id][adv_id].append([fact[START], end, seq, None])
-                self.fact_rev[dep_id] = self.fact_rev.get(dep_id, 0) + 1
+                self.facts_changed(dep_id)
                 return
         raise KeyError(adv_id)
 
@@ -246,7 +266,7 @@ class History:
                 facts.setdefault(adv_id, []).append([start, end, seq, None])
                 changed = True
         if changed:
-            self.fact_rev[dep_id] = self.fact_rev.get(dep_id, 0) + 1
+            self.facts_changed(dep_id)
         self.exposures.pop(dep_id, None)
         for adv_id, spans in intervals.items():
             for start, end in spans:

@@ -67,6 +67,9 @@ def main():
         world = world_4.World(world_4.make_quarter(seed, profile=profile, **(world_4.largest(profile) if options.largest else {})), http, stage=4)
         http.reset(world.quarter["reset"])
         result = world.play()
+        started = time.perf_counter()        # an export asked for right after the last write
+        http.client.get("/_test/export", timeout=30)
+        print("cold export right after the last request: %.3fs" % (time.perf_counter() - started), flush=True)
         world_4.audit(world)
         total += result.loss
         print("requests over 0.5 s:", sorted(slow, reverse=True)[:12])

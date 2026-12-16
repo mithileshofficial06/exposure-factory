@@ -13,7 +13,7 @@ from .model import State, caller_kind
 from .planner import plan_upgrades
 
 
-WARM_AFTER = 0.15   # seconds without a request before the export is rebuilt
+WARM_AFTER = 0.5   # seconds without a request before the export is rebuilt
 
 
 class Service:
@@ -134,6 +134,7 @@ class Service:
         except ApiError as error:
             return error.status, error.body()
         state.accept(req["day"])
+        state.flush_facts()
         return status, response
 
     def _authenticate(self, headers):
