@@ -1,5 +1,5 @@
 """In-memory fleet state: deployments, releases, advisories, exposures, plans."""
-from bisect import bisect_right, insort
+from bisect import bisect_left, bisect_right, insort
 
 from . import schema
 from .errors import invalid
@@ -50,6 +50,10 @@ class State:
         self.release_text = {}   # (package key, version key) -> version as released
         self.release_requires = {}       # (package key, version key) -> ((package key, low, high), ...)
         self.release_requires_text = {}  # the same, as the feed wrote it
+        self.requirement_bounds = {}     # package key -> sorted versions that start or end a required range
+        self.package_rev = {}            # package key -> grows with each of its releases and yanks
+        self.search_cache = {}           # dep_id -> (stamp, {search -> result}) kept from plan to plan
+        self.requirement_links = {}      # package key -> package keys that some release of either requires of the other
         self.yanked = set()      # (package key, version key)
         self.yank_count = {}     # package key -> number of its yanked releases
         self.advisories = {}
@@ -130,8 +134,18 @@ class State:
     def add_release(self, package, version, text, needs=(), needs_text=()):
         insort(self.releases.setdefault(package, []), version)
         self.release_text[(package, version)] = text
+        self.package_rev[package] = self.package_rev.get(package, 0) + 1
         if needs:
             self.release_requires[(package, version)] = tuple(needs)
+            for required, low, high in needs:
+                self.requirement_links.setdefault(required, set()).add(package)
+                self.requirement_links.setdefault(package, set()).add(required)
+                bounds = self.requirement_bounds.setdefault(required, [])
+                for bound in (low, high):
+                    if bound is not None:
+                        place = bisect_left(bounds, bound)
+                        if place == len(bounds) or bounds[place] != bound:
+                            bounds.insert(place, bound)
         self.release_requires_text[(package, version)] = list(needs_text)
 
     def needs(self, package, version):
@@ -142,6 +156,7 @@ class State:
 
     def add_yank(self, package, version):
         self.yanked.add((package, version))
+        self.package_rev[package] = self.package_rev.get(package, 0) + 1
         self.yank_count[package] = self.yank_count.get(package, 0) + 1
 
     def add_freeze(self, dep_id, start, until):

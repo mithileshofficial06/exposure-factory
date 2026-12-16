@@ -1,4 +1,5 @@
 """HTTP front end (standard library only)."""
+import gc
 import json
 import os
 import sys
@@ -57,6 +58,11 @@ class Server(ThreadingHTTPServer):
 
 def main():
     service = Service(Journal(os.environ.get("DATA_DIR", "/data")))
+    # The state is large and long-lived: a full collection of it would stall a request for
+    # hundreds of milliseconds, and requests leave no cycles that younger generations miss.
+    gc.collect()
+    gc.freeze()
+    gc.set_threshold(5000, 20, 1000000)
     sys.setswitchinterval(0.001)  # many short requests: hand the interpreter over quickly
     port = int(os.environ.get("PORT", "8080"))
     Server(("0.0.0.0", port), make_handler(service)).serve_forever()

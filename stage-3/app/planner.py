@@ -22,8 +22,8 @@ from .model import fix_window, in_ranges
 from .packages import sort_key, split_key
 
 HORIZON = 21
-TRIES = 6                 # versions tried for a target group when looking for good alternatives
-NODES = 400               # search nodes spent on one such try
+TRIES = 3                 # versions tried for a target group when looking for good alternatives
+NODES = 60                # search nodes spent on one such try
 EXHAUSTIVE_NODES = 20000  # search nodes allowed when proving that no set fits (rule 4)
 
 
@@ -83,22 +83,31 @@ def _package_index(state, package):
 
 class _Scorer:
     def __init__(self, state, day):
-        self.state, self.day, self.opened_cost = state, day, {}
+        self.state, self.day, self.opened_cost, self.values = state, day, {}, {}
 
     def move_gain(self, dep_id, package, version):
         """Weight removed minus weight opened by moving the package to `version`."""
-        state = self.state
-        dep = state.deployments[dep_id]
-        index = _package_index(state, package)
-        current = index.profile_of(state, dep["packages"][package])
-        crit, exposures, gain = dep["criticality"], state.exposures[dep_id], 0
-        for adv_id in current - index.profile_of(state, version):
-            advisory = state.advisories[adv_id]
-            gain += (crit * advisory["severity"] * multiplier(advisory)
-                     * lateness_factor(exposures[adv_id][1], self.day))
-        for adv_id in index.profile_of(state, version) - current:
+        index = _package_index(self.state, package)
+        current = index.profile_of(self.state, self.state.deployments[dep_id]["packages"][package])
+        return self.profile_gain(dep_id, current, index.profile_of(self.state, version))
+
+    def profile_gain(self, dep_id, current, target):
+        """The same, given the advisories that hold for the running release and for the target."""
+        gain, crit = 0, self.state.deployments[dep_id]["criticality"]
+        for adv_id in current - target:
+            gain += self._value(dep_id, adv_id, crit)
+        for adv_id in target - current:
             gain -= crit * self._opened_cost(adv_id)
         return gain
+
+    def _value(self, dep_id, adv_id, crit):
+        value = self.values.get((dep_id, adv_id))
+        if value is None:
+            advisory = self.state.advisories[adv_id]
+            value = self.values[(dep_id, adv_id)] = (
+                crit * advisory["severity"] * multiplier(advisory)
+                * lateness_factor(self.state.exposures[dep_id][adv_id][1], self.day))
+        return value
 
     def _opened_cost(self, adv_id):
         cost = self.opened_cost.get(adv_id)
@@ -117,6 +126,7 @@ class _Deployment:
     def __init__(self, state, dep_id):
         self.state, self.dep_id = state, dep_id
         self.running = state.deployments[dep_id]["packages"]
+        self.requires = state.release_requires
         self.moves = {}
         self.reverse = {}      # package -> [(requiring package, low, high)] at the running versions
         for key, version in self.running.items():
@@ -124,6 +134,7 @@ class _Deployment:
                 self.reverse.setdefault(dep_key, []).append((key, low, high))
         self.failed = None     # (epoch, slots left) of the last exhaustive search that found nothing
         self._newer = {}
+        self._component = {}
 
     def newer(self, package):
         """Releases the deployment may move `package` to, newest first."""
@@ -132,26 +143,53 @@ class _Deployment:
             self._newer[package] = index.newer(self.running[package]) if package in self.running else []
         return self._newer[package]
 
+    def component(self, package):
+        """The running packages that a search starting at `package` could move: those linked to it
+        through the requirements of any release, directly or through other running packages."""
+        if package not in self._component:
+            links, running = self.state.requirement_links, self.running
+            seen, stack = {package}, [package]
+            while stack:
+                for other in links.get(stack.pop(), ()):
+                    if other in running and other not in seen:
+                        seen.add(other)
+                        stack.append(other)
+            for member in seen:
+                self._component[member] = seen
+        return self._component[package]
+
     def broken(self, chosen):
         """The first requirement that does not hold once `chosen` joins the plan's upgrades of
         this deployment, as (requiring package, required package, low, high), or None."""
-        moves = {**self.moves, **chosen}
-        running, needs = self.running, self.state.needs
-        for key in sorted(moves):
-            for dep_key, low, high in needs(key, moves[key]):
-                version = moves.get(dep_key, running.get(dep_key))
-                if version is None or not inside(version, low, high):
+        moves = {**self.moves, **chosen} if self.moves else chosen
+        running, requires = self.running, self.requires
+        for key, version in moves.items():
+            for dep_key, low, high in requires.get((key, version), ()):
+                have = moves.get(dep_key) or running.get(dep_key)
+                if have is None or (low is not None and have < low) or (high is not None and have >= high):
                     return key, dep_key, low, high
-        for dep_key in sorted(moves):
+        for dep_key, version in moves.items():
             for holder, low, high in self.reverse.get(dep_key, ()):
-                if holder not in moves and not inside(moves[dep_key], low, high):
+                if holder not in moves and ((low is not None and version < low)
+                                            or (high is not None and version >= high)):
                     return holder, dep_key, low, high
         return None
 
+    def fits(self, package, version, chosen):
+        """Whether the release's own requirements hold if the deployment ran the plan's upgrades,
+        `chosen` and the release (a quick test that leaves out what later upgrades may still fix)."""
+        moves, running = self.moves, self.running
+        for dep_key, low, high in self.requires.get((package, version), ()):
+            have = chosen.get(dep_key) or moves.get(dep_key) or running.get(dep_key)
+            if have is None or (low is not None and have < low) or (high is not None and have >= high):
+                return False
+        return True
+
     def signature(self, package, version):
-        """What decides whether a search from `package` -> `version` can succeed."""
-        needs = self.state.needs(package, version)
-        return needs, tuple(inside(version, low, high) for _, low, high in self.reverse.get(package, ()))
+        """Two releases with the same signature behave the same in a search: they require the same
+        and lie in the same stretch between the bounds of the ranges anything requires of the package."""
+        bounds = self.state.requirement_bounds.get(package, ())
+        return self.state.needs(package, version), bisect_right(bounds, version)
 
 
 class _Alternative:
@@ -160,6 +198,49 @@ class _Alternative:
     def __init__(self, dep_id, moves, gain, units):
         self.dep_id, self.moves, self.gain, self.units, self.dead = dep_id, moves, gain, units, False
         self.key = (dep_id, tuple(sorted(moves.items())))
+
+
+class _Search:
+    """One search for a set of upgrades of a deployment (see `_Plan.find_set`)."""
+
+    def __init__(self, plan, ctx, budget):
+        self.plan, self.ctx, self.budget = plan, ctx, budget
+        self.seen, self.spent, self.left = set(), 0, plan.left()
+        self.guided = budget < EXHAUSTIVE_NODES
+
+    def run(self, package, version):
+        plan = self.plan
+        start = int(plan.unit(self.ctx.dep_id, package, version) not in plan.taken)
+        return self.search({package: version}, start) if start <= self.left else None
+
+    def search(self, chosen, cost):
+        signature = frozenset(chosen.items())
+        if signature in self.seen or self.spent >= self.budget:
+            return None
+        self.seen.add(signature)
+        self.spent += 1
+        ctx, plan = self.ctx, self.plan
+        problem = ctx.broken(chosen)
+        if problem is None:
+            return dict(chosen)
+        holder, required, low, high = problem
+        unit, taken, dep_id = plan.unit, plan.taken, ctx.dep_id
+        if required not in chosen and required not in ctx.moves:
+            for target in ctx.newer(required):
+                if inside(target, low, high) and (not self.guided or ctx.fits(required, target, chosen)):
+                    more = cost + (unit(dep_id, required, target) not in taken)
+                    if more <= self.left:
+                        found = self.search({**chosen, required: target}, more)
+                        if found:
+                            return found
+        if holder not in chosen and holder not in ctx.moves:
+            for target in ctx.newer(holder):
+                more = cost + (unit(dep_id, holder, target) not in taken)
+                if more <= self.left and (not self.guided or ctx.fits(holder, target, chosen)):
+                    found = self.search({**chosen, holder: target}, more)
+                    if found:
+                        return found
+        return None
 
 
 class _Plan:
@@ -195,54 +276,68 @@ class _Plan:
     def find_set(self, ctx, package, version, budget):
         """Moves (a dict) that include `package` -> `version`, are allowed together with what the
         plan already does to the deployment, and fit the slots left; or None."""
-        seen, spent, left = set(), [0], self.left()
+        return _Search(self, ctx, budget).run(package, version)
 
-        def search(chosen):
-            signature = frozenset(chosen.items())
-            if signature in seen or spent[0] >= budget:
+    def cached_search(self, ctx, package, version, budget):
+        """`find_set`, remembering from plan to plan what it found for a deployment that has not
+        changed, as long as the plan has not yet changed anything for it (and nothing is taken)."""
+        if ctx.moves or self.taken:
+            return self.find_set(ctx, package, version, budget)
+        state, dep_id = self.state, ctx.dep_id
+        members = ctx.component(package)
+        stamp = (len(state.deployments[dep_id]["scan_log"]), len(members),
+                 sum(state.package_rev.get(member, 0) for member in members))
+        held = state.search_cache.get(dep_id)
+        if held is None or held[0] != stamp[0]:
+            held = state.search_cache[dep_id] = (stamp[0], {})
+        key, left = (package, version, budget), self.left()
+        known = held[1].get(key)
+        if known is not None and known[0] == stamp:
+            _, moves, spent = known
+            if moves is None and left <= spent:
                 return None
-            seen.add(signature)
-            spent[0] += 1
-            if len(self.units(ctx.dep_id, chosen) - self.taken) > left:
-                return None
-            problem = ctx.broken(chosen)
-            if problem is None:
-                return dict(chosen)
-            holder, required, low, high = problem
-            if required not in chosen and required not in ctx.moves:
-                for target in ctx.newer(required):
-                    if inside(target, low, high):
-                        found = search({**chosen, required: target})
-                        if found:
-                            return found
-            if holder not in chosen and holder not in ctx.moves:
-                for target in ctx.newer(holder):
-                    found = search({**chosen, holder: target})
-                    if found:
-                        return found
-            return None
+            if moves is not None and len(moves) <= left:
+                return dict(moves)
+        moves = self.find_set(ctx, package, version, budget)
+        held[1][key] = (stamp, moves, left)
+        return moves
 
-        return search({package: version})
-
-    def alternatives(self, ctx, exhaustive):
+    def alternatives(self, ctx, exhaustive, only=None):
         """Alternatives for the deployment that fit the slots left, at most one for each group of
-        releases of an exposed package that close the same exposures."""
-        state, found = self.state, []
-        exposed = {state.advisories[adv]["package"] for adv in state.exposures.get(ctx.dep_id, ())}
+        releases of an exposed package that close the same exposures (of the packages in `only`, if given)."""
+        state, found, dep_id = self.state, [], ctx.dep_id
+        exposed = {state.advisories[adv]["package"] for adv in state.exposures.get(dep_id, ())}
         budget = EXHAUSTIVE_NODES if exhaustive else NODES
+        left, taken, unit, move_gain = self.left(), self.taken, self.unit, self.scorer.move_gain
         for package in sorted(exposed - set(ctx.moves), key=sort_key):
+            if only is not None and package not in only:
+                continue
             refuted = set()
-            for _, targets in _package_index(state, package).groups(state, ctx.running[package]):
+            index = _package_index(state, package)
+            current = index.profile_of(state, ctx.running[package])
+            for profile, targets in index.groups(state, ctx.running[package]):
+                single_gain = None
                 for target in (targets if exhaustive else targets[:TRIES]):
-                    signature = (ctx.signature(package, target), self.unit(ctx.dep_id, package, target) in self.taken)
-                    if signature in refuted:
+                    start = unit(dep_id, package, target)
+                    free = start in taken
+                    if not free and left < 1:
                         continue
-                    moves = self.find_set(ctx, package, target, budget)
-                    if moves:
-                        gain = sum(self.scorer.move_gain(ctx.dep_id, p, v) for p, v in moves.items())
-                        found.append(_Alternative(ctx.dep_id, moves, gain, self.units(ctx.dep_id, moves)))
-                        break
-                    refuted.add(signature)
+                    if ctx.broken({package: target}) is None:     # the common case: one upgrade is allowed
+                        if single_gain is None:
+                            single_gain = self.scorer.profile_gain(dep_id, current, profile)
+                        moves = {package: target}
+                        gain = single_gain
+                    else:
+                        signature = (ctx.signature(package, target), free)
+                        if signature in refuted:
+                            continue
+                        moves = self.cached_search(ctx, package, target, budget)
+                        if not moves:
+                            refuted.add(signature)
+                            continue
+                        gain = sum(move_gain(dep_id, p, v) for p, v in moves.items())
+                    found.append(_Alternative(dep_id, moves, gain, self.units(dep_id, moves)))
+                    break
         return found
 
     # ---- phases ---------------------------------------------------------
@@ -279,16 +374,23 @@ class _Plan:
                 sharers[unit][alt.dep_id] += 1
                 by_unit.setdefault(unit, []).append(alt)
 
-        def retire(dep_id):
+        def retire(dep_id, packages):
+            """Drop the deployment's alternatives that touch `packages`; return those that stay."""
+            stay = []
             for alt in alive.pop(dep_id, ()):
+                if packages.isdisjoint(alt.moves):
+                    stay.append(alt)
+                    continue
                 alt.dead = True
                 for unit in alt.units:
                     sharers[unit][dep_id] -= 1
                     if not sharers[unit][dep_id]:
                         del sharers[unit][dep_id]
+            if stay:
+                alive[dep_id] = stay
 
-        def generate(ctx):
-            for alt in self.alternatives(ctx, False):
+        def generate(ctx, only=None):
+            for alt in self.alternatives(ctx, False, only):
                 if alt.gain > 0:
                     add(alt)
                     push(alt)
@@ -307,12 +409,14 @@ class _Plan:
                 push(alt)          # its price changed since it was queued
                 continue
             fresh = self.take(alt)
-            retire(alt.dep_id)
+            ctx = self.deployments[alt.dep_id]
+            touched = set().union(*(ctx.component(package) for package in alt.moves))
+            retire(alt.dep_id, touched)
             for unit in fresh:
                 for other in by_unit.get(unit, ()):
                     if not other.dead:
                         push(other)
-            generate(self.deployments[alt.dep_id])
+            generate(ctx, touched)
 
     def close_out(self):
         """Rule 4: while slots are left, add any set of upgrades of a deployment that fits and

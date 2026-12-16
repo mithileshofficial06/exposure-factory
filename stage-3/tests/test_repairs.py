@@ -92,7 +92,8 @@ class FuzzTest(unittest.TestCase):
         scan(self.c, "d1", [("libz", "1.0.0")], 1)
         self.valid = {
             "/tokens": ("ops", {"team_id": "t1", "token": "n", "day": 1}),
-            "/releases": ("feed", {"ecosystem": "crane", "package": "libz", "version": "1:1.0~a-1", "day": 1}),
+            "/releases": ("feed", {"ecosystem": "crane", "package": "libz", "version": "1:1.0~a-1", "day": 1,
+                                   "requires": [{"package": "libq", "range": {"introduced": "1.0", "fixed": None}}]}),
             "/advisories": ("feed", {"advisory_id": "A9", "package": "libz", "severity": 5,
                                      "ranges": [{"introduced": "1.0.0", "fixed": None}],
                                      "likelihood": 5, "day": 1}),
@@ -144,8 +145,11 @@ class FuzzTest(unittest.TestCase):
             self.assertIn(self.c.call("GET", "/exposures?" + query, "ops")[0], (200, 422))
         for query in ("after=%s" % w for w in ("a/b/c", "/", "a/", "/b", "%00/x", "d1/A1", "ü/ü")):
             self.assertNotEqual(self.c.call("GET", "/exposures?" + query, "ops")[0], 500, query)
-        for query in ("ecosystem=", "ecosystem=wren&ecosystem=heron", "ecosystem=%00", "deployment_id=", "deployment_id=d1&deployment_id=d2", "limit=1&limit=2", "x=y"):
+        for query in ("as_of=", "as_of=%00", "as_of=[]", "as_of=1&as_of=", "as_of=" + "9" * 5000, "as_of=1%202",
+                      "as_of=٣", "limit=1&after=d1/A1&as_of=-0", "ecosystem=", "ecosystem=wren&ecosystem=heron", "ecosystem=%00", "deployment_id=", "deployment_id=d1&deployment_id=d2", "limit=1&limit=2", "x=y"):
             self.assertNotEqual(self.c.call("GET", "/exposures?" + query, "ops")[0], 500, query)
+            for path in ("/summary?", "/deployments/d1?"):
+                self.assertNotEqual(self.c.call("GET", path + query, "ops")[0], 500, (path, query))
         for path in ("/deployments/%00", "/advisories/%ff", "/deployments//scans", "/nope", "//",
                      "/deployments/" + "x" * 5000):
             for method in ("GET", "POST", "DELETE"):

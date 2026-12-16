@@ -201,9 +201,10 @@ def _as_of(state, query):
     text = _single(query, "as_of")
     if text is None:
         return None
-    if not re.fullmatch(r"0|[1-9][0-9]*", text) or not state.history_floor <= int(text) <= state.day:
+    day = int(text) if re.fullmatch(r"0|[1-9][0-9]{0,30}", text) else -1
+    if not state.history_floor <= day <= state.day:
         raise invalid("as_of must be a day from %d to %d" % (state.history_floor, state.day))
-    return int(text)
+    return day
 
 
 def _exposures_read(state, caller, params, query):
