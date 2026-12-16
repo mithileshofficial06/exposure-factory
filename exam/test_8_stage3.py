@@ -793,3 +793,35 @@ def test_as_of_with_huge_days(env):
         assert expect(dep_as("d1", big), 200)["deployment"]["deployment_id"] == "d1"
         expect(summ_as(big + 1), 422, "validation_failed")
         assert expect(summ_as(big - 1), 200)["day"] == big - 1
+
+
+def test_plan_twenty_clients_bundle_in_time(env):
+    """Rule 4 (a library, a helper and twenty clients whose releases constrain each other: a legal bundle takes 21 slots) and "Per-request timeout 1 s"."""
+    reset(bigcfg(1, windows=list(range(7))))
+    d = Day()
+    OLD, FIX = "1.0.0", "1.1.0"
+    clients = ["cl%02d" % i for i in range(18)]
+    for v in (OLD, FIX):
+        expect(relr("plain", "lib", v, d()), 201)
+    expect(relr("plain", "helper", OLD, d()), 201)
+    for p in ["api"] + clients + ["worker"]:
+        expect(relr("plain", p, OLD, d(), [req("lib", None, FIX)]), 201)
+    for v in ("2.0.0", "3.0.0"):
+        expect(relr("plain", "api", v, d(), [req("lib", FIX, None)]), 201)
+    helper_choices = [(None, "2.0.0"), ("1.0.0", None), ("1.0.0", "2.0.0")]
+    for p in clients:
+        for m, (i, f) in enumerate(helper_choices[:2]):
+            expect(relr("plain", p, "2.%d.0" % m, d(), [req("lib", FIX, None), req("helper", i, f)]), 201)
+    for m, (i, f) in enumerate(helper_choices):
+        expect(relr("plain", "worker", "2.%d.0" % m, d(), [req("lib", FIX, None), req("api", "2.0.0", "3.0.0"), req("helper", i, f)]), 201)
+    expect(adv("A", "plain", "lib", [rng(None, FIX)], 80, 5, d()), 201)
+    run = ["lib", "api"] + clients + ["worker", "helper"]
+    expect(scn("d000", [("plain", p, OLD) for p in run], d()), 200)
+    assert len(all_expos()) == 1
+    slots = len(run) - 1
+    r, t = helpers.timed("POST", "/plans", OPS, {"day": d(), "slots": slots})
+    assert t < 1.0, "plan took %.2fs" % t
+    p = expect(r, 201)["plan"]
+    got = {u["package"]: u["version"] for u in p["upgrades"]}
+    assert len(p["upgrades"]) == slots and set(got) == (set(run) - {"helper"}), (len(p["upgrades"]), got)
+    assert got["lib"] == FIX
