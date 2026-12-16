@@ -323,7 +323,7 @@ class State(History):
         dep = self.deployments[dep_id]
         if cut >= len(self.log_days) and day >= self.day:
             return dep["texts"][package], self.via_of(dep_id)[package]
-        scan = self.scan_at(dep, day, cut)
+        scan = self.scan_at(dep, day, cut) or dep["scan_log"][0]    # before the first scan we hold: what it reported
         cached = self._via_past.get((dep_id, scan[1]))
         if cached is None:
             cached = self._via_past[(dep_id, scan[1])] = (scan[3], tops(scan[2], self.needs))

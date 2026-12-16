@@ -414,15 +414,21 @@ else:
     scan("d1", 1, ("libz", "1.0.0")); scan("d2", 1, ("libz", "1.0.0")); scan("d3", 2, ("libz", "1.0.0"))
     scan("d1", 3, ("libz", "1.0.0"), ("side", "1.0.0")); scan("d2", 4, ("libz", "1.1.0"))
     c.post("/releases", "feed", {"package": "later", "version": "1.0.0", "day": 5}, key="later")
+if incoming.strip() and PATCH:       # the library is patched on day 12, and d2 is exposed again on day 8
+    def scan2(dep, day, *packages):
+        c.post("/deployments/%%s/scans" %% dep, "scan", {"day": day, "packages": [
+            {"package": p, "version": v} for p, v in packages]}, key="p%%s%%d" %% (dep, day))
+    scan2("d2", 8, ("libz", "1.0.0"))
+    scan2("d1", 12, ("libz", "1.1.0"), ("side", "1.0.0"))
 print(json.dumps(c.call("GET", "/_test/export")[1]))
 """
 
 
-def through(stage, document=None):
+def through(stage, document=None, patch=False):
     folder = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", stage))
     if not os.path.isdir(folder):
         raise unittest.SkipTest("%s sources not present" % stage)
-    out = subprocess.run([sys.executable, "-c", CHAIN % folder], input=json.dumps(document) if document else "",
+    out = subprocess.run([sys.executable, "-c", "PATCH = %r; " % patch + CHAIN % folder], input=json.dumps(document) if document else "",
                          capture_output=True, text=True, cwd=folder, check=True).stdout
     return json.loads(out)
 
@@ -464,6 +470,45 @@ class EveryRouteIntoStageFourTest(unittest.TestCase):
             self.assertEqual({(r[0], r[1]): (r[3], r[4]) for r in listed(again, "?as_of=5")[1]}, want, route)
             self.assertEqual(again.post("/deployments/d1/scans", "scan", {"day": 4, "packages": []},
                                         key="too-late-%d" % len(route))[1]["error"]["code"], "stale_time")
+
+
+class ClosedBeforeTheLateScanTest(unittest.TestCase):
+    """The library is patched on day 12 (the exposure closed), and a late day-12 scan then rebuilds the history:
+    what was open on day 9 stays as it was."""
+    ROUTES = (("stage-1", "stage-3"), ("stage-2", "stage-3"), ("stage-1", "stage-2", "stage-3"))
+
+    def test_the_closed_exposure_keeps_its_opened_day_through_a_late_scan(self):
+        for route in self.ROUTES:
+            document = None
+            for stage in route:
+                document = through(stage, document, patch=stage == "stage-3")
+            c = Client()
+            self.assertEqual(c.call("POST", "/_test/import", body=document)[0], 204, route)
+            c.post("/releases", "feed", {"package": "later", "version": "2.0.0", "day": 13})
+
+            def reads():
+                out = {}
+                for query in ("", "?as_of=9", "?as_of=12", "?as_of=9&known=12", "?as_of=2"):
+                    out[query] = {(r[0], r[1]): (r[3], r[4]) for r in listed(c, query)[1]}
+                for query in ("?as_of=9", "?as_of=9&known=12", "?as_of=12"):
+                    out["s" + query] = c.call("GET", "/summary" + query, "ops")[1]
+                return out
+            before = reads()
+            self.assertEqual(before["?as_of=9"][("d1", "A1")], (1, 8), route)
+            self.assertEqual(before[""].get(("d1", "A1")), None, route)              # closed on day 12
+            self.assertEqual(before[""][("d2", "A1")], (8, 15), route)               # a new exposure
+            self.assertEqual(c.post("/deployments/d1/scans", "scan", {"day": 12, "packages": [
+                {"package": "libz", "version": "1.1.0"}]})[0], 200, route)          # late: the sidecar is gone
+            after = reads()
+            self.assertEqual(after, before, route)
+            again = Client()
+            self.assertEqual(again.call("POST", "/_test/import", body=c.call("GET", "/_test/export")[1])[0], 204, route)
+            c = again
+            self.assertEqual(reads(), before, route)
+            self.assertEqual(c.post("/deployments/d1/scans", "scan", {"day": 13, "packages": [
+                {"package": "libz", "version": "1.0.0"}]}, key="back")[0], 200)
+            self.assertEqual(listed(c)[1][0][3], 13, route)                          # exposed again: a new exposure
+            self.assertEqual({(r[0], r[1]): r[3] for r in listed(c, "?as_of=9")[1]}[("d1", "A1")], 1, route)
 
 
 class ImportTest(unittest.TestCase):

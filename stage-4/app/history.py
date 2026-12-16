@@ -255,9 +255,16 @@ class History:
                         intervals.setdefault(adv_id, []).append((begin, day))
         for adv_id, begin in started.items():
             intervals.setdefault(adv_id, []).append((begin, None))
+        first_scan = dep["scan_log"][0][0] if dep["scan_log"] else None
         for adv_id, start, end in self.baseline_closed.get(dep_id, ()):
             spans = intervals.setdefault(adv_id, [])
-            if not any(a < end and start < (b if b is not None else float("inf")) for a, b in spans):
+            for index, (a, b) in enumerate(spans):
+                overlaps = a < end and start < (b if b is not None else float("inf"))
+                continues = a == first_scan and start < a <= end      # the history we hold begins inside the stretch
+                if overlaps or continues:
+                    spans[index] = (min(a, start), b)       # the imported stretch began earlier: keep its opened day
+                    break
+            else:
                 spans.append((start, end))
         self._replace_facts(dep_id, intervals, seq)
 
