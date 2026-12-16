@@ -68,6 +68,8 @@ class State:
         self.closed_exposures = {}   # dep_id -> [(advisory_id, opened, closed, fix_by)]
         self.history_floor = 0       # reads of the past start here (an import has no earlier past)
         self._via = {}
+        self._via_past = {}
+        self._summary_past = {}
 
     # ---- construction -------------------------------------------------
     @classmethod
@@ -244,44 +246,42 @@ class State:
             cached = self._via[dep_id] = (key, tops(self.deployments[dep_id]["packages"], self.needs))
         return cached[1]
 
-    def exposure_view(self, dep_id, adv_id, as_of=None):
+    def exposure_view(self, dep_id, adv_id, opened, fix_by, day):
+        """One exposure as it stands at the end of `day` (the highest accepted day or an earlier one)."""
         advisory = self.advisories[adv_id]
         ecosystem, package = split_key(advisory["package"])
-        if as_of is None or as_of >= self.day:
-            opened, fix_by = self.exposures[dep_id][adv_id]
+        if day >= self.day:
             text = self.deployments[dep_id]["texts"][advisory["package"]]
             via = self.via_of(dep_id)[advisory["package"]]
             day = self.day
         else:
-            opened, fix_by = self._exposure_at(dep_id, adv_id, as_of)
-            _, packages, texts = _last_before(self.deployments[dep_id]["scan_log"], as_of)
-            text, day = texts[advisory["package"]], as_of
-            via = tops(packages, self.needs)[advisory["package"]]
+            text, via = self._running_at(dep_id, advisory["package"], day)
         exploited = advisory["exploited_day"] is not None and advisory["exploited_day"] <= day
         return {"deployment_id": dep_id, "advisory_id": adv_id, "ecosystem": ecosystem,
                 "package": package, "version": text, "via": via,
                 "opened_day": opened, "fix_by": fix_by, "exploited": exploited, "overdue": day > fix_by}
 
+    def _running_at(self, dep_id, package, day):
+        """(version text, top-level packages) of a package of the deployment as of the end of `day`."""
+        log = self.deployments[dep_id]["scan_log"]
+        index = bisect_right(log, day, key=lambda entry: entry[0]) - 1
+        cached = self._via_past.get((dep_id, index))
+        if cached is None:
+            _, packages, texts = log[index]
+            cached = self._via_past[(dep_id, index)] = (texts, tops(packages, self.needs))
+        return cached[0][package], cached[1][package]
+
     # ---- the past -----------------------------------------------------
-    def exposure_ids_at(self, dep_id, day):
-        """Advisory ids of the exposures open at the end of `day`, sorted."""
-        if day >= self.day:
-            return sorted(self.exposures.get(dep_id, ()))
-        found = [adv for adv, (opened, _) in self.exposures.get(dep_id, {}).items() if opened <= day]
-        found += [adv for adv, opened, closed, _ in self.closed_exposures.get(dep_id, ()) if opened <= day < closed]
+    def exposures_at(self, dep_id, day):
+        """(advisory id, opened day, fix-by day) of the exposures open at the end of `day`, sorted."""
+        found = [(adv, opened, fix_by) for adv, (opened, fix_by) in self.exposures.get(dep_id, {}).items()
+                 if opened <= day]
+        if day < self.day:
+            found += [(adv, opened, fix_by) for adv, opened, closed, fix_by in self.closed_exposures.get(dep_id, ())
+                      if opened <= day < closed]
         return sorted(found)
 
-    def _exposure_at(self, dep_id, adv_id, day):
-        current = self.exposures.get(dep_id, {}).get(adv_id)
-        if current is not None and current[0] <= day:
-            return current
-        for adv, opened, closed, fix_by in self.closed_exposures.get(dep_id, ()):
-            if adv == adv_id and opened <= day < closed:
-                return opened, fix_by
-        raise KeyError(adv_id)
-
-    def weight_at(self, dep_id, adv_id, day):
-        opened, fix_by = self._exposure_at(dep_id, adv_id, day) if day < self.day             else self.exposures[dep_id][adv_id]
+    def weight_at(self, dep_id, adv_id, fix_by, day):
         advisory = self.advisories[adv_id]
         value = _last_before(self.deployments[dep_id]["change_log"], day)[1] * advisory["severity"]
         if advisory["exploited_day"] is not None and advisory["exploited_day"] <= day:
@@ -291,17 +291,19 @@ class State:
     def summary_at(self, day):
         if day >= self.day:
             return self.summary()
+        if day in self._summary_past:      # a day that has ended never changes
+            return self._summary_past[day]
         count = overdue = exploited = risk = 0
         for dep_id in self.deployment_order:
-            for adv_id in self.exposure_ids_at(dep_id, day):
-                _, fix_by = self._exposure_at(dep_id, adv_id, day)
+            for adv_id, _, fix_by in self.exposures_at(dep_id, day):
                 exploit_day = self.advisories[adv_id]["exploited_day"]
                 count += 1
                 overdue += day > fix_by
                 exploited += exploit_day is not None and exploit_day <= day
-                risk += self.weight_at(dep_id, adv_id, day)
-        return {"day": day, "open_exposures": count, "overdue": overdue,
-                "exploited_open": exploited, "risk": risk}
+                risk += self.weight_at(dep_id, adv_id, fix_by, day)
+        self._summary_past[day] = {"day": day, "open_exposures": count, "overdue": overdue,
+                                   "exploited_open": exploited, "risk": risk}
+        return self._summary_past[day]
 
     def weight(self, dep_id, adv_id, day):
         _, fix_by = self.exposures[dep_id][adv_id]

@@ -237,14 +237,14 @@ def _page(state, order, after, limit, prefix, as_of):
     out = []
     day = state.day if as_of is None else as_of
     for dep_id in order[bisect_left(order, after[0]) if after else 0:]:
-        for adv_id in state.exposure_ids_at(dep_id, day):
+        for adv_id, opened, fix_by in state.exposures_at(dep_id, day):
             if after and (dep_id, adv_id) <= after:
                 continue
             if prefix and not state.advisories[adv_id]["package"].startswith(prefix):
                 continue
             if len(out) == limit:
                 return {"exposures": out, "has_more": True}
-            out.append(state.exposure_view(dep_id, adv_id, as_of))
+            out.append(state.exposure_view(dep_id, adv_id, opened, fix_by, day))
     return {"exposures": out, "has_more": False}
 
 
