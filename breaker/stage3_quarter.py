@@ -1,5 +1,6 @@
 """Compare the Stage 3 planner with the job's starting policy."""
 import argparse
+from collections import deque
 from copy import deepcopy
 from pathlib import Path
 import sys
@@ -80,37 +81,23 @@ def baseline(state, day, slots):
                 continue
             eligible = set(available[dep]) - moves[dep].keys()
 
-            def search(extra, cap, seen):
+            queue = deque({package: version} for version in targets)
+            seen = set()
+            while queue:
+                extra = queue.popleft()
                 key = frozenset(extra.items())
                 if key in seen or not fits(dep, extra):
-                    return None
+                    continue
                 seen.add(key)
                 broken = problem(dep, extra)
                 if broken is None:
-                    return extra
-                if len(extra) == cap:
-                    return None
+                    add(dep, extra)
+                    return True
                 owner, required, lo, hi = broken
                 if required in eligible and required not in extra:
-                    for version in versions(dep, required):
-                        if holds(version, lo, hi):
-                            found = search(extra | {required: version}, cap, seen)
-                            if found:
-                                return found
+                    queue.extend(extra | {required: v} for v in versions(dep, required) if holds(v, lo, hi))
                 if owner in eligible and owner not in extra:
-                    for version in versions(dep, owner):
-                        found = search(extra | {owner: version}, cap, seen)
-                        if found:
-                            return found
-                return None
-
-            for cap in range(2, len(eligible) + 1):
-                seen = set()
-                for v in targets:
-                    found = search({package: v}, cap, seen)
-                    if found:
-                        add(dep, found)
-                        return True
+                    queue.extend(extra | {owner: v} for v in versions(dep, owner))
         return False
 
     while one() or bundle():
