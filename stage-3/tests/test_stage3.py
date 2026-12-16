@@ -12,6 +12,7 @@ from app.graph import inside
 from tests.harness import RESET, Client
 from tests.test_stage2 import fresh, scan, advisory
 
+STAGE_1 = os.path.join(os.path.dirname(__file__), "..", "..", "stage-1")
 STAGE_2 = os.path.join(os.path.dirname(__file__), "..", "..", "stage-2")
 
 
@@ -352,6 +353,40 @@ print(json.dumps({"export": c.call("GET", "/_test/export")[1], "plan": first}))
         self.assertEqual(other.call("POST", "/_test/import", body=mine)[0], 204)
         self.assertEqual(other.call("GET", "/summary?as_of=3", "ops")[0], 200)
         self.assertEqual(other.call("GET", "/summary?as_of=2", "ops")[0], 422)
+
+
+@unittest.skipUnless(os.path.isdir(STAGE_1), "stage-1 sources not present")
+class StageOneImportTest(unittest.TestCase):
+    SCRIPT = """
+import json, sys
+sys.path.insert(0, %r)
+from tests.harness import Client
+c = Client()
+c.reset()
+for v in ("1.0.0", "1.1.0"):
+    c.post("/releases", "feed", {"package": "libz", "version": v, "day": 0}, key="rel" + v)
+c.post("/advisories", "feed", {"advisory_id": "A1", "package": "libz", "severity": 75, "likelihood": 5, "day": 1,
+       "ranges": [{"introduced": None, "fixed": "1.1.0"}]}, key="adv")
+c.post("/deployments/d1/scans", "scan", {"day": 1, "packages": [{"package": "libz", "version": "1.0.0"}]}, key="scan")
+print(json.dumps({"export": c.call("GET", "/_test/export")[1],
+                  "advisory": c.post("/advisories", "feed", {"advisory_id": "A1", "package": "libz", "severity": 75,
+                  "likelihood": 5, "day": 1, "ranges": [{"introduced": None, "fixed": "1.1.0"}]}, key="adv")}))
+"""
+
+    def test_a_stage_one_export_continues_here(self):
+        out = subprocess.run([sys.executable, "-c", self.SCRIPT % os.path.abspath(STAGE_1)], capture_output=True,
+                             text=True, cwd=STAGE_1, check=True).stdout
+        made = json.loads(out)
+        c = Client()
+        self.assertEqual(c.call("POST", "/_test/import", body=made["export"])[0], 204)
+        replay = c.post("/advisories", "feed", {"advisory_id": "A1", "package": "libz", "severity": 75,
+                                                "likelihood": 5, "day": 1, "ranges": [{"introduced": None, "fixed": "1.1.0"}]},
+                        key="adv")
+        self.assertEqual(replay, (201, made["advisory"][1]))
+        _, now = c.call("GET", "/exposures", "ops")
+        self.assertEqual([(e["ecosystem"], e["via"]) for e in now["exposures"]], [("plain", ["libz"])])
+        self.assertEqual(c.call("GET", "/summary?as_of=0", "ops")[0], 422)
+        self.assertEqual(c.call("GET", "/summary?as_of=1", "ops")[1]["open_exposures"], 1)
 
 
 if __name__ == "__main__":

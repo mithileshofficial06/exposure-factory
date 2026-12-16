@@ -3,7 +3,7 @@ import re
 from bisect import bisect_left
 
 from . import schema
-from .errors import ApiError, conflict, invalid, not_found
+from .errors import conflict, invalid, not_found
 from .model import caller_kind
 from .packages import split_key
 
