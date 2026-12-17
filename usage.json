@@ -1,0 +1,24 @@
+{
+  "workspace": "D:\\Projects\\2-In-Progress\\exposure-factory",
+  "sessions": 4,
+  "models": {
+    "claude-sonnet-5-5": {
+      "input": 2216,
+      "cache_write": 10887645,
+      "cache_read": 346800615,
+      "output": 1104674,
+      "first": "2026-12-15T13:18:33.785Z",
+      "last": "2026-12-17T06:50:47.625Z",
+      "sessions": 3
+    },
+    "gpt-6.2-sol": {
+      "input": 2191516,
+      "cache_write": 0,
+      "cache_read": 173172893,
+      "output": 203324,
+      "first": "2026-12-15T14:51:15.221Z",
+      "last": "2026-12-17T06:29:01.307Z",
+      "sessions": 1
+    }
+  }
+}
