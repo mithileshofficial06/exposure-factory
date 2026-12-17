@@ -1,48 +1,40 @@
-# Stage 1 repair verdict
+# Stage 2 dashboard repair verdict
 
-**ACCEPT** revision `3e84759c3018d6aee5bfa36616e62e06dbe8b37e` in the
-independent recheck. The examiner separately reported a main-exam failure for
-release-flood latency. The results below cover the isolated setup.
+**REJECT** revision `13b438495683449ab01049ea0b79a7fd1b127c45`.
 
-- The zero-severity probe returned the one eligible upgrade from lib 1.0.0 to
-  lib 2.0.0.
-- Three release floods each returned 3,000 correct HTTP 201 responses at 50
-  concurrent clients using persistent HTTP connections. There were no responses
-  over one second. Peak times by run were 0.176, 0.228, and 0.126 seconds.
-- In the original mixed workload, all 150 requests met their expected statuses
-  and the one-second limit. The peaks were 0.561, 0.396, and 0.327 seconds.
-- The checked plan replay, deployment scan and summary matched after two
-  forced restarts and a valid backup transfer. Full export took 0.556 seconds
-  and import 0.825 seconds. The checkpoint digest was
-  `85348b103144a6aaa6d709926e31c6f75c76480aec367ccaed12074b5f04c813`.
-- Thirty further rounds with 49 release requests and one concurrent reset
-  returned the expected responses within their respective limits.
-
-Build the exact revision and start it offline with Docker constraints:
+The dashboard's ecosystem selector says, "Choosing one shows the matching
+exposures." On a fresh dashboard seeded with one Wren exposure, submit the
+correct ops token. While the loading notice is visible, choose Crane. When the
+initial read finishes, the selector displays Crane but the Wren row is visible
+and the empty notice is hidden. This persisted after the fleet-loaded status
+at both 1280 and 390 px. The reproduction holds the first /summary response
+through the keyboard filter change, then releases it. Changing the filter
+after opening works.
 
 ```powershell
-docker build --network none --pull=false -t exposure-breaker-s1:3e84759 stage-1
-docker run -d --name exposure-breaker-heavy-3e84759 --network none --cpus 2 --memory 3g exposure-breaker-s1:3e84759
-$p = (Resolve-Path breaker).Path
-docker run --rm --network container:exposure-breaker-heavy-3e84759 --mount "type=bind,source=$p,target=/probe,readonly" exposure-breaker-s1:3e84759 python -u /probe/recheck_rule4.py
-docker run --rm --network container:exposure-breaker-heavy-3e84759 --mount "type=bind,source=$p,target=/probe,readonly" exposure-breaker-s1:3e84759 python -u /probe/recheck_journal.py flood
-Get-Content breaker/probe_stage1.py | docker run --rm -i --network container:exposure-breaker-heavy-3e84759 exposure-breaker-s1:3e84759 python -u - mixed
-Get-Content breaker/probe_stage1.py | docker exec -i exposure-breaker-heavy-3e84759 python -u - checkpoint
-docker kill -s KILL exposure-breaker-heavy-3e84759
-docker start exposure-breaker-heavy-3e84759
-Get-Content breaker/probe_stage1.py | docker exec -i exposure-breaker-heavy-3e84759 python -u - checkpoint
-Get-Content breaker/probe_stage1.py | docker exec -i exposure-breaker-heavy-3e84759 python -u - roundtrip
-docker kill -s KILL exposure-breaker-heavy-3e84759
-docker start exposure-breaker-heavy-3e84759
-Get-Content breaker/probe_stage1.py | docker exec -i exposure-breaker-heavy-3e84759 python -u - checkpoint
-docker run --rm --network container:exposure-breaker-heavy-3e84759 --mount "type=bind,source=$p,target=/probe,readonly" exposure-breaker-s1:3e84759 python -u /probe/recheck_journal.py reset-overlap
-docker rm -f -v exposure-breaker-heavy-3e84759
-docker image rm exposure-breaker-s1:3e84759
+python breaker/stage2_browser.py stage-2 breaker-shots
 ```
 
-The load-generating processes share the service's isolated network namespace
-and run in a separate container with its own CPU accounting.
+Both prior blockers passed. Refresh is disabled before Open and shows no fleet
+when activated programmatically before a successful Open. After Open,
+Refresh preserves token and filter. Submitting a team token after opening
+hides the fleet, shows the refusal, and disables Refresh. The day
+9007199254740993 and the due date 9007199254741000 render exactly.
 
 ## DESIGN
 
-API only. No screen is present.
+At 1280 and 390 px, document width matched the viewport and all long-row cells
+fit within their columns. The valid 64-character package and 64-character Wren
+version wrap. Long decimal values wrap across lines while preserving each
+digit. The packaged IBM Plex Mono loaded locally. The ledger keeps its
+distinct desktop columns and stacked phone layout. The surface has no purple,
+gradients, rounded cards, emoji or external font dependencies.
+
+Tab reached the token, Enter submitted and the keyboard changed the
+ecosystem. The focus outline remained visible. Idle, loading, refused and
+empty states appeared when expected in normal navigation. Chromium exposed
+the status region and it received both the loading and successful-load text.
+
+The exact image started offline. This recheck covered the changed dashboard
+and its affected paths. The original load and quality measurements are
+recorded on breaker/stage-2 at d5ef54c.

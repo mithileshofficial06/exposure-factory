@@ -38,7 +38,10 @@ def run(base, send, browser, width):
 
     page.reload()
     token.fill("ops")
-    page.get_by_test_id("dashboard-refresh").click()
+    refresh = page.get_by_test_id("dashboard-refresh")
+    expect(refresh).to_be_disabled()
+    refresh.evaluate("(button) => button.click()")
+    expect(day).to_be_hidden()
     expect(page.locator("#loading")).to_be_hidden()
     print(f"{width} refresh before Open: day visible={day.is_visible()}")
 
@@ -55,16 +58,18 @@ def run(base, send, browser, width):
     page.keyboard.type("ops")
     page.keyboard.press("Enter")
     expect(page.locator("#loading")).to_be_visible()
+    expect(page.get_by_role("status")).to_have_text("Reading the fleet.")
     expect(day).to_be_hidden()
     page.wait_for_timeout(200)
     assert len(held) == 1
     page.screenshot(path=shots / f"{width}-loading.png")
     held[0].continue_()
     page.unroute("**/summary", hold)
-    expect(day).to_be_visible()
+    expect(day).to_have_text("9007199254740993")
     page.evaluate("document.fonts.ready")
     row = page.get_by_test_id("exposure-d1/A")
     expect(row).to_be_visible()
+    expect(page.get_by_test_id("exposure-d1/A-due")).to_have_text("9007199254741000")
     metrics = page.evaluate("""() => ({
           view: document.documentElement.clientWidth,
           scroll: document.documentElement.scrollWidth,
@@ -74,6 +79,12 @@ def run(base, send, browser, width):
           frame: document.querySelector('.row').getBoundingClientRect().right,
           lastCell: document.querySelector('.row .state').getBoundingClientRect().right
         })""")
+    assert metrics["view"] == metrics["scroll"] == width, metrics
+    assert metrics["lastCell"] <= metrics["frame"] <= width, metrics
+    assert metrics["fontReady"], metrics
+    for cell in row.locator(":scope > span").all():
+        assert cell.evaluate("(node) => node.scrollWidth <= node.clientWidth"), cell.inner_text()
+    expect(page.get_by_role("status")).to_have_text("Fleet loaded: 1 open exposures.")
     print(width, metrics, "dashboard day", day.inner_text())
     page.screenshot(path=shots / f"{width}-long-row.png")
     control = page.get_by_test_id("exposures-ecosystem")
@@ -81,6 +92,31 @@ def run(base, send, browser, width):
     control.press("End")
     expect(page.locator("#empty")).to_be_visible()
     page.screenshot(path=shots / f"{width}-empty.png")
+    with page.expect_request(lambda req: "ecosystem=crane" in req.url):
+        page.get_by_test_id("dashboard-refresh").click()
+    expect(page.locator("#empty")).to_be_visible()
+    assert control.input_value() == "crane" and token.input_value() == "ops"
+    token.fill("team-a")
+    token.press("Enter")
+    expect(err).to_be_visible()
+    expect(day).to_be_hidden()
+    expect(page.get_by_test_id("dashboard-refresh")).to_be_disabled()
+    page.reload()
+    pending = []
+    page.route("**/summary", lambda route: pending.append(route))
+    token.fill("ops")
+    token.press("Enter")
+    expect(page.locator("#loading")).to_be_visible()
+    control.focus()
+    control.press("End")
+    assert control.input_value() == "crane"
+    page.wait_for_timeout(200)
+    for route in pending:
+        route.continue_()
+    expect(day).to_have_text("9007199254740993")
+    print(f"{width} filter changed during first Open: selected={control.input_value()}, "
+          f"wren row visible={row.is_visible()}, empty visible={page.locator('#empty').is_visible()}")
+    page.screenshot(path=shots / f"{width}-filter-during-open.png")
     page.close()
 
 
