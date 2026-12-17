@@ -1,13 +1,11 @@
-# Independent Stage 4 checks
+# Stage 4 migration recheck
 
-Product revision `783c58e4aa22da1356ae80f5bc3034d2a7047da8`. Run the probes from this branch against that revision.
+Product revision ba87366d2b9cd7a669753fa819d6528c01e3c0a8. This branch contains independent probes.
 
-`stage4_light.py` uses an offline service on port 8080. It checks the 14-day scan boundary, same-day reopening, late exploitation, the historical cutoff established by a plan, severity-based deadlines, inclusive acceptances and advisory withdrawal.
+Run stage4_legacy.py in a separate container sharing the offline Stage 4 service network. The probe expects Stage 4 on port 8080 and the frozen Stage 1, 2 and 3 apps on ports 8081, 8082 and 8083. The apps match c7b1a6f, 31c85fb and 60f49f9. Mount this folder at /probe and invoke python -B -u /probe/stage4_legacy.py.
 
-`stage4_legacy.py` also needs the frozen Stage 1, 2 and 3 apps on ports 8081, 8082 and 8083. It takes a real backup from each API and verifies replay and history. After a Stage 1 or 2 import, a late scan that only removes an unrelated sidecar changes the exposure history. The vulnerable library runs continuously from day 1, but both the live and day-5 views move the opening to day 3 and the deadline from day 8 to day 10. Stage 3 keeps the original opening and deadline.
+Direct imports from all three stages preserve the opening and deadline when a day-5 scan removes only an unrelated sidecar. The variants with three deployments, an exposure already closed, and a Stage 4 export and re-import also pass.
 
-`stage2_browser.py <stage-4-folder> <screenshot-folder>` uses local Playwright Chromium and checks the live dashboard at 1280 and 390 px. Use an existing screenshot folder.
+The same migration fails if the Stage 1 or 2 export is first imported into Stage 3 and re-exported. Both the live and historical views in Stage 4 change the opening day from 1 to 3 and fix-by from 8 to 10 after the late scan, even though the vulnerable library ran continuously. The final two cases in the script reproduce both paths.
 
-`stage4_largest.py run` is the separate-container client. Mount the supplied simulator folder at `/kit` and this folder at `/probe`. Use the service container's network namespace. After the run, restart the service with SIGKILL and run `stage4_largest.py checkpoint` from the client again to compare hashes.
-
-`stage4_quarter.py --kit <simulator-folder> --product <stage-4-folder>` compares the planner against the starting policy independently of the product planner.
+For timings, run stage4_largest.py run --profile interrupted from the separate container with the supplied simulator mounted at /kit. Run stage4_largest.py checkpoint --profile interrupted after restarting the service to compare the history hash. For plan quality, use stage4_quarter.py with the simulator and product folder as --kit and --product.

@@ -2,7 +2,7 @@
 from stage2_api import CFG, client, ranges, release, scan
 
 
-def migration(stage, port, ecosystem):
+def migration(stage, port, ecosystem, *, variant=False, through=None):
     new = client(8080)
     old = client(port)
     old("/_test/reset", CFG, want=204)
@@ -22,10 +22,18 @@ def migration(stage, port, ecosystem):
             "feed", "dependent", 201)
         packages.append(dict(installed, package="app"))
     scan(old, "d1", packages, day=1)
+    if variant:
+        scan(old, "d2", [installed], day=1)
+        scan(old, "d3", [installed], day=2)
+        scan(old, "d2", [], day=3)
     scan(old, "d1", [*packages, dict(installed, package="sidecar")], day=3)
     before = old("/plans", {"day": 5, "slots": 1}, "ops", "old-plan", 201)
     export = old("/_test/export")
     assert export["format"] == f"exposure-state-{stage}"
+    if through is not None:
+        through("/_test/import", export, want=204)
+        export = through("/_test/export")
+        assert export["format"] == "exposure-state-3"
     new("/_test/import", export, want=204)
     assert release(new, ecosystem, "lib", "1.0.0", "initial") == first
     assert new("/plans", {"day": 5, "slots": 1}, "ops", "old-plan", 201) == before
@@ -43,13 +51,24 @@ def migration(stage, port, ecosystem):
     assert reply["error"]["code"] == "stale_time"
     assert new("/deployments/d1?as_of=5", token="ops")["deployment"]["last_scan_day"] == 3
     print(f"Stage {stage} backup, replay, historical view, and migration boundaries passed")
+    if variant:
+        before = new("/exposures", token="ops")["exposures"]
+        assert [(x["deployment_id"], x["opened_day"]) for x in before] == [("d1", 1), ("d3", 2)]
+        stage4 = new("/_test/export")
+        new("/_test/reset", CFG, want=204)
+        new("/_test/import", stage4, want=204)
+        assert new("/exposures", token="ops")["exposures"] == before
     release(new, ecosystem, "clock", "1.0.0", "advance", day=6)
     scan(new, "d1", packages, day=5)
-    current = new("/exposures", token="ops")["exposures"][0]
-    after = new("/exposures?as_of=5", token="ops")["exposures"][0]
-    print(f"Stage {stage} after late scan: imported opened={exposure['opened_day']}, "
+    live_rows = new("/exposures", token="ops")["exposures"]
+    as_of_rows = new("/exposures?as_of=5", token="ops")["exposures"]
+    current, after = live_rows[0], as_of_rows[0]
+    hop = " through Stage 3" if through else ""
+    print(f"Stage {stage}{hop} after late scan: imported opened={exposure['opened_day']}, "
           f"live opened={current['opened_day']}, as_of=5 opened={after['opened_day']}")
     assert current == exposure and after == exposure, (stage, exposure, current, after)
+    if variant:
+        assert live_rows == as_of_rows == before
 
 
 if __name__ == "__main__":
@@ -60,7 +79,15 @@ if __name__ == "__main__":
             continue
         try:
             migration(stage, port, ecosystem)
+            migration(stage, port, ecosystem, variant=True)
         except AssertionError as err:
             print("FAIL", err)
             failed.append(stage)
+    if len(sys.argv) == 1:
+        for stage, port, ecosystem in ((1, 8081, None), (2, 8082, "wren")):
+            try:
+                migration(stage, port, ecosystem, through=client(8083))
+            except AssertionError as err:
+                print(f"FAIL nested Stage {stage} through Stage 3", err)
+                failed.append(f"{stage}-through-3")
     assert not failed, failed
