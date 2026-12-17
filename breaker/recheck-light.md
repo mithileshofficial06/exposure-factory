@@ -1,27 +1,15 @@
-# Stage 2 second repair light checks
+# Stage 3 repair light recheck
 
-Exact revision 31c85fba7fde4d2dd1337ed53b8deefda18a85ea. Latest exam 9ae12ca.
-The image started offline and served the dashboard over loopback.
+Reviewed 61e8d6d27a0d4b7938aa7a19117789856ad94925 in an offline container.
+The small job example again produced no upgrades at two slots and a valid
+three-upgrade bundle at three slots. The prior 71-release case passed.
+Variants with 8, 10 and 12 clients (103, 135 and 167 releases) all filled
+the available 9, 11 and 13 slots and closed the library exposure.
 
-At 1280 and 390 px, choosing Crane while the first Open response was pending
-resulted in a new Crane request. The only seeded exposure was Wren, so the
-empty state appeared and the Wren row stayed hidden. In a separate Refresh
-test, an intentionally delayed Wren response arrived after Crane rendered
-and left the Crane empty state in place.
+The exact day 10^31, 10^40 and 10^400 was accepted by as_of on /summary,
+/exposures and /deployments/d1. The following day was refused in each case.
+The chain/cycle and risk checkpoint matched the previous revision.
 
-Previously repaired behaviors passed: Refresh stayed disabled before Open,
-a subsequent refused Open hid the fleet, Refresh kept the token and filter,
-and day 9007199254740993 and due 9007199254741000 showed exactly.
-
-## DESIGN
-
-Document width matched the 1280 px and 390 px viewports. The 64-character
-package and version wrapped inside their cells. The IBM Plex Mono fonts
-loaded locally, keyboard controls worked, and the visible focus outline,
-idle, loading, refusal and empty states remained clear. The status region
-received loading and completion text. No purple, gradients, rounded cards,
-emoji or stock font substitutions appeared.
-
-```powershell
-python breaker/stage2_browser.py stage-2 breaker-shots
-```
+Run stage3_recheck.py light from an isolated client that can reach the
+service on loopback port 8080. The timed worst-case probe is the same script
+with the worst argument.

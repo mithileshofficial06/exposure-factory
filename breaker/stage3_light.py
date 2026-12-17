@@ -82,9 +82,9 @@ def example():
         print(f"example slots={slots}: {moves}")
 
 
-def larger_bundle():
+def larger_bundle(clients=6):
     cat = {("lib", OLD): [], ("lib", FIX): []}
-    names = [f"client{i}" for i in range(6)]
+    names = [f"client{i}" for i in range(clients)]
     for p in names:
         cat[p, OLD] = [requirement("lib", (None, FIX))]
     cat[names[0], "2.0.0"] = [requirement("lib", (FIX, None))]
@@ -97,11 +97,12 @@ def larger_bundle():
     publish(cat)
     initial = {p: OLD for p in ["lib", *names]}
     scan(send, "d1", installed(initial))
-    moves = plan(1, 7)
+    slots = clients + 1
+    moves = plan(1, slots)
     witness = {p: "2.0.0" for p in names} | {"lib": FIX}
-    assert len(witness) == 7 and allowed(cat, initial, witness)
-    print("seven-slot bundle", moves, "valid witness", witness)
-    return len(moves) < 7 and "lib" not in moves
+    assert len(witness) == slots and allowed(cat, initial, witness)
+    print(f"bundle clients={clients} releases={len(cat)} slots={slots} upgrades={len(moves)}")
+    return len(moves) < slots or "lib" not in moves or not allowed(cat, initial, moves)
 
 
 def history():

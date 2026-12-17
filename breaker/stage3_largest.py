@@ -18,6 +18,8 @@ class Loopback:
         self.calls = 0
         self.slowest = (0.0, "")
         self.breaches = []
+        self.slowest_regular = (0.0, "")
+        self.slowest_plan = 0.0
 
     def request(self, method, path, body=None, token=None, key=None):
         headers = {"Content-Type": "application/json"}
@@ -35,6 +37,10 @@ class Loopback:
         self.calls += 1
         self.slowest = max(self.slowest, (elapsed, f"{method} {path}"))
         limit = 10 if method == "POST" and path in ("/_test/reset", "/_test/import") else 1
+        if limit == 1:
+            self.slowest_regular = max(self.slowest_regular, (elapsed, f"{method} {path}"))
+        if method == "POST" and path == "/plans":
+            self.slowest_plan = max(self.slowest_plan, elapsed)
         if elapsed > limit:
             self.breaches.append((round(elapsed, 3), method, path))
         return response.status, raw, elapsed
@@ -88,6 +94,7 @@ def main(args):
         world_3.audit(world, days=[0, 30, 90, final_day])
         print(f"largest {args.profile}: loss={world.result.loss}, days={world.result.days}, "
               f"requests={http.calls}, slowest={http.slowest}, breaches={http.breaches[:10]}", flush=True)
+        print(f"regular peak={http.slowest_regular}, plan peak={http.slowest_plan:.3f}s", flush=True)
         before = checkpoint(http, ops, final_day)
         status, exported, seconds = http.request("GET", "/_test/export")
         assert status == 200

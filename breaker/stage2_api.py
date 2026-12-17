@@ -13,7 +13,7 @@ CFG = {
 }
 
 
-def client(port):
+def client(port, timeout=5):
     def call(path, body=None, token=None, key=None, want=200):
         headers = {"Content-Type": "application/json"}
         if token:
@@ -23,7 +23,7 @@ def client(port):
         req = Request(f"http://127.0.0.1:{port}" + path,
                       data=json.dumps(body).encode() if body is not None else None, headers=headers)
         try:
-            res = urlopen(req, timeout=5)
+            res = urlopen(req, timeout=timeout)
         except HTTPError as err:
             res = err
         with res:
