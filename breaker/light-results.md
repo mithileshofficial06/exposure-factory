@@ -1,15 +1,12 @@
-# Stage 3 third repair light checks
+# Stage 3 fourth repair light checks
 
-Exact revision 34759478df9101ebb7b5f2736e8ed3ab65db88bb started offline.
-The independently enumerated job example and original plain bundle passed.
-The equivalent-release cases with 8, 10 and 12 clients filled all available
-slots. A separate 6-client constraint case passed. An exhaustive oracle
-verified rules 3 and 4 for 96 small plain plans with varying dependency shapes.
+Exact revision 60f49f90335001192fc5ec314a4718fefa091b72 started offline.
+The bundle examples and larger equivalent-release cases passed. The
+independent exhaustive oracle passed 96 small plans. The large historical
+day queries and the normal history checkpoint matched. A warmed export
+followed by an acknowledged write returned the new write on export.
 
-Historical queries on summary, exposures and deployment accepted 10^31,
-10^40 and 10^400 exactly and rejected the subsequent day. The known chain,
-cycle, and risk checkpoint matched.
-
-The timed probes cover the former 20-client failure, a 28-client constraint
-fixture at the 30-package limit, a cold and three warm exports of the largest
-shared quarter, import, export after import, and three quality profiles.
+The largest-quarter driver requests export immediately after receiving the
+final plan response, before decoding it, performing audit reads or pausing.
+It checks that the export contains the final plan. The cache probe can
+overlap reads with writes around the background warmer's idle interval.

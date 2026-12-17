@@ -1,61 +1,66 @@
-# Stage 3 third repair verdict
+# Stage 3 fourth repair verdict
 
-**REJECT.** Section 2 sets a "per-request timeout 1 s". The first export
-of the largest shared quarter took 1.229 seconds.
+**ACCEPT** the independent recheck of 60f49f9.
 
-Product revision `34759478df9101ebb7b5f2736e8ed3ab65db88bb`.
-Examiner reported 159 passing tests on exam `1e92d47`.
+Revision `60f49f90335001192fc5ec314a4718fefa091b72`. Examiner reported
+159 passing tests on exam `1e92d47` with its 3 s full-size limit.
 
-## Constraint solver
+The separate-container constraint cases returned legal closing bundles.
+The former 20-client failure returned all 21 upgrades in 0.009 s. The
+12-client and 28-client cases returned all 13 and 29 upgrades in 0.006 and
+0.026 s. Actual post-plan scans verified closure. The small independent
+oracle passed all 96 cases. Historical days and the reference checkpoint
+passed the light recheck.
 
-Separate-container HTTP probes reproduced the prior fixture's catalogue and
-choices. Twelve clients used 13 upgrades in 0.008 s. The previous failure
-with 20 clients used all 21 required upgrades in 0.011 s. At the 30-package
-limit, the 28-client variant used 29 upgrades in 0.012 s. Every returned
-bundle satisfied all relevant requirements, and the scan confirmed closure.
-The small exhaustive oracle separately verified Rules 3 and 4 for 96 cases.
+## Design
 
-The Stage 3 dashboard source has the same hashes as the previously reviewed
-Chromium dashboard. Previous findings and viewport details are recorded
-on `breaker/stage-3`.
+The Stage 3 HTML and bundled fonts match the previously browser-checked
+revision. Earlier desktop and phone checks are recorded on breaker/stage-3.
 
-## Reproduction
+## Timed setup
 
-The scripts in breaker use a separate HTTP client container sharing the
-offline service's network namespace. The service has 2 vCPU and 3 GiB.
-Run `stage3_recheck.py worst 10 18 26` for the three constrained fixtures and
-`stage3_largest.py run` for the full shared-profile workload. Mount the
-simulator directory at `/kit`. The quality script
-`stage3_quarter.py --kit <kit-test-directory> --product stage-3` uses
-matched input schedules and the independent starting policy.
+The simulator used the largest shared profile with seed 43 in an offline
+2-vCPU, 3-GiB Docker service. The client ran in a separate container on the
+service's isolated network namespace. The immediate export was requested
+after receiving the final plan response and before parsing it, sending any
+audit request or taking a pause. The probe checks that export contains
+the final plan. The cache test compares acknowledgements to exported
+idempotency entries during concurrent writes and exports.
 
-## Largest quarter and transfer
+Run `stage3_largest.py run` with the simulator mounted at `/kit`,
+`stage3_cache.py full` against the resulting fleet, and
+`stage3_recheck.py worst 10 18 26` for the solver fixtures.
 
-On the largest shared quarter at seed 43, the service completed 180 days.
-All 17,478 calls inside the quarter simulation and audit met their applicable
-deadlines. The slowest regular request was a scan at 0.932 s. The slowest
-plan was 0.433 s. The loss was 217,885,262, up from 207,338,680 at 61e8d6d
-on the same schedule (5.09%).
+## Full quarter and cache
 
-The first GET /_test/export took 1.229 s for 48,200,353 bytes. The next
-three identical exports took 0.308, 0.256 and 0.160 s. Import returned 204 in
-5.046 s. The first export after import took 0.167 s and matched the original
-bytes. The history checkpoint matched after import and after forced restart:
-`0debf125d8041f578d6c6a27de1335feac99c5a004481bbef72863b1b776ca18`.
+The 180-day simulator and audit completed with 17,513 requests and no
+applicable deadline breaches. The plan peak was 0.521 s. The client initiated
+the immediate export from the final plan response handler with a measured
+pre-request gap of 0.004 ms. It took 0.525 s for 48,480,979 bytes. The final
+plan was in the snapshot. Warm repeats took 0.141, 0.142 and 0.145 s.
+Import returned 204 in 7.378 s. The first export after import took 0.151 s and
+matched the original bytes.
+
+Six rounds overlapped a write with export around the warmer's interval.
+All exported states included the preceding acknowledged key. An export
+after each overlapping write always included the new key. Peaks were
+0.496 s for the concurrent export, 0.239 s for the write, and 0.209 s for
+the export after the write.
+
+The history checkpoint matched after transfer and SIGKILL:
+`c8331dfdf6246a1d860c376bfef4ed6bcc9e3293b9dca6ddee93563336054cb3`.
 
 ## Plan quality
 
-These are matched 90-day inputs from seed 43. Candidate simulations ran on
-3475947. Starting-policy figures are the already measured values from
-d30085e for the identical generated inputs and baseline implementation.
-The candidate used the service pipeline with an in-memory journal. The
-simulator audited each result.
+Seed 43, matched 90-day inputs. The candidate ran on 60f49f9. Starting-policy
+numbers are the independently measured values from d30085e for the identical
+inputs and policy implementation. The simulator audited each candidate run.
 
-| Profile | 3475947 loss | Starting-policy loss | Reduction | Loss change vs 61e8d6d |
+| Profile | Candidate loss | Starting-policy loss | Lower than starting policy | Change vs 3475947 |
 | --- | ---: | ---: | ---: | ---: |
-| Standard | 69,474,021 | 205,287,517 | 66.16% | +0.15% |
-| Shared | 76,662,414 | 323,070,121 | 76.27% | +3.13% |
-| Staggered | 68,979,879 | 313,407,135 | 77.99% | +0.93% |
+| Standard | 70,741,481 | 205,287,517 | 65.54% | 1.82% |
+| Shared | 74,591,587 | 323,070,121 | 76.91% | -2.70% |
+| Staggered | 67,919,798 | 313,407,135 | 78.33% | -1.54% |
 
-The default quality script can rerun both policies. This recheck used
-`--candidate-only` to compare against the previously measured baselines.
+At 180 days, the largest shared loss was 207,848,484, down 4.61% from
+217,885,262 on 3475947 and 0.25% above 61e8d6d on the same input schedule.

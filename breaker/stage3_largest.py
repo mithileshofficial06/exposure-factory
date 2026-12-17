@@ -18,6 +18,8 @@ class Loopback:
         self.calls = 0
         self.slowest = (0.0, "")
         self.breaches = []
+        self.capture_after_plan = None
+        self.cold_export = None
         self.slowest_regular = (0.0, "")
         self.slowest_plan = 0.0
 
@@ -50,6 +52,11 @@ class Loopback:
 
     def post(self, path, token, body, key):
         status, raw, _ = self.request("POST", path, body, token, key)
+        received = perf_counter()
+        if path == "/plans" and status == 201 and body["day"] == self.capture_after_plan:
+            gap = perf_counter() - received
+            self.cold_export = self.request("GET", "/_test/export")
+            print(f"final plan-to-export gap={gap * 1000:.3f}ms", flush=True)
         return status, json.loads(raw)
 
     def get(self, path, token, **params):
@@ -86,6 +93,7 @@ def main(args):
         if args.mode == "checkpoint":
             checkpoint(http, ops, final_day)
             return
+        http.capture_after_plan = final_day
         world = world_3.World(quarter, http)
         while not world.finished():
             world.step()
@@ -96,9 +104,13 @@ def main(args):
               f"requests={http.calls}, slowest={http.slowest}, breaches={http.breaches[:10]}", flush=True)
         print(f"regular peak={http.slowest_regular}, plan peak={http.slowest_plan:.3f}s", flush=True)
         before = checkpoint(http, ops, final_day)
-        status, exported, seconds = http.request("GET", "/_test/export")
+        assert http.cold_export is not None
+        status, exported, seconds = http.cold_export
         assert status == 200
-        print(f"cold export bytes={len(exported)} time={seconds:.3f}s", flush=True)
+        print(f"immediate cold export bytes={len(exported)} time={seconds:.3f}s", flush=True)
+        cold = json.loads(exported)
+        assert cold["plans"][-1]["day"] == final_day
+        del cold
         for i in range(3):
             status, warm, seconds = http.request("GET", "/_test/export")
             assert status == 200 and warm == exported
