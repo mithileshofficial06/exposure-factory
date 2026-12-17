@@ -103,6 +103,47 @@ def closed_overlap(stage, port, ecosystem):
     assert actual == (1, 8, 1350), (stage, actual)
 
 
+def reopen_after_import(stage, port, ecosystem, reopen_day):
+    old, middle, new = client(port), client(8083), client(8080)
+    old("/_test/reset", CFG, want=204)
+    for package, version in (("lib", "1.0.0"), ("lib", "2.0.0"), ("sidecar", "1.0.0")):
+        release(old, ecosystem, package, version, package + version)
+    ranges(old, ecosystem, "lib", "old", "2.0.0")
+    vulnerable = {"package": "lib", "version": "1.0.0"}
+    if ecosystem:
+        vulnerable["ecosystem"] = ecosystem
+    patched = dict(vulnerable, version="2.0.0")
+    sidecar = dict(vulnerable, package="sidecar")
+    scan(old, "d1", [vulnerable], day=1)
+    scan(old, "d1", [vulnerable, sidecar], day=5)
+    middle("/_test/import", old("/_test/export"), want=204)
+    middle("/deployments/d1/scans", {"day": 5, "packages": [patched, sidecar]}, "scan", "close")
+    assert middle("/exposures", token="ops")["exposures"] == []
+    middle("/deployments/d1/scans", {"day": reopen_day, "packages": [vulnerable, sidecar]},
+           "scan", "reopen")
+    middle("/plans", {"day": 7, "slots": 0}, "ops", "day-seven", 201)
+    new("/_test/import", middle("/_test/export"), want=204)
+    backup = new("/_test/export")
+    new("/_test/reset", CFG, want=204)
+    new("/_test/import", backup, want=204)
+    query = "/exposures?as_of=7"
+    fields = ("opened_day", "fix_by")
+    expected = (reopen_day, reopen_day + 7)
+    before = new(query, token="ops")["exposures"][0]
+    assert tuple(before[field] for field in fields) == expected
+    release(new, ecosystem, "clock", "1.0.0", "day-ten", day=10)
+    new("/deployments/d1/scans", {"day": 7, "packages": [vulnerable]}, "scan", "sidecar-removed")
+    known = new(query + "&known=7", token="ops")["exposures"][0]
+    assert known == before
+    live = new("/exposures", token="ops")["exposures"][0]
+    historic = new(query, token="ops")["exposures"][0]
+    risk = new("/summary", token="ops")["risk"]
+    actual = (tuple(live[field] for field in fields), tuple(historic[field] for field in fields), risk)
+    print(f"Stage {stage} through Stage 3, reopened on day {reopen_day}: "
+          f"expected opened/fix-by={expected}, live={actual[0]}, as_of=7={actual[1]}, risk={risk}")
+    assert actual == (expected, expected, 270), actual
+
+
 if __name__ == "__main__":
     import sys
     failed = []
@@ -127,4 +168,10 @@ if __name__ == "__main__":
             except AssertionError as err:
                 print(f"FAIL closed Stage {stage} through Stage 3", err)
                 failed.append(f"{stage}-through-3-closed")
+            for reopen_day in (5, 6):
+                try:
+                    reopen_after_import(stage, port, ecosystem, reopen_day)
+                except AssertionError as err:
+                    print(f"FAIL reopened Stage {stage} through Stage 3 on day {reopen_day}", err)
+                    failed.append(f"{stage}-through-3-reopened-day-{reopen_day}")
     assert not failed, failed
