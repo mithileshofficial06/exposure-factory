@@ -1,68 +1,74 @@
-# Stage 1 verdict
+# Stage 2 independent verdict
 
-**REJECT** revision `1e686ba0c7b54f0370cb51d40eff96821c9b9108`.
+**REJECT** revision `978fcc2dff4e708fe82f45e6995f600d56cc8fc2`.
 
-## Blocking findings
+## Blocking dashboard findings
 
-1. Section 2 sets a "per-request timeout 1 s" and allows "up to 50 concurrent
-   requests in flight". Run the mixed probe in the README against an offline
-   service limited to 2 CPUs and 3 GiB. It loads 20 teams, 300 deployments, 3,000
-   releases and 600 advisories. It brings 50 requests to the service together:
-   a plan and two identical retries, scans, summary reads, exposure pages, and
-   own-team and other-team deployment reads. With the HTTP client in a separate
-   container sharing only the service's network namespace, 132 of 150 requests
-   took over 1 second. The maximum was 1.412 seconds. The same requests returned
-   the expected statuses and the retries returned the original plan.
-2. Section 4 says, "An invalid body is `422 validation_failed` and changes nothing."
-   Submit a reset with one deployment where `team_id` is `[]`. The connection
-   closes without an HTTP response. The previous state remains readable.
-3. Section 13 says, "An import of a document the service did not produce is
-   `422 validation_failed` and changes nothing." Export one deployment after
-   recording a package. Remove the document's scan records and import the
-   result. The service returns 204 and the previously installed package
-   disappears.
-4. Section 13 says, "`GET /_test/export` returns a JSON document". Call it after
-   health succeeds on a fresh container, before any reset. The connection closes
-   without a response. The same endpoint returns 200 after reset.
+1. "Before dashboard-open succeeds, no summary-* or exposure-* element is
+   visible." Enter a valid ops token on a fresh dashboard, then press Refresh
+   before using Open ledger. Summary and exposure rows appeared. This is
+   reproducible at 1280 px and 390 px.
+2. "The five fields of GET /summary, each as a plain decimal integer."
+   Submit a valid release with day 9007199254740993. GET /summary reports that
+   exact integer, but the dashboard reports 9007199254740992. The browser
+   reads the JSON day as a JavaScript Number and rounds at this magnitude.
 
-## Checks that passed
+Run the live Chromium reproduction as follows, with Playwright installed:
 
-- The cached image built offline and the service ran with networking disabled.
-- The full-size valid export took 0.369 s and re-import took 0.903 s. The
-  summary, latest scan, and equivalent plan replay matched before and
-  after the import and both hard restarts. The Docker start commands took
-  approximately 0.52 s each. The checkpoint returned successfully after each.
-- A URL-encoded deployment ID resolved correctly. Team-scoped reads in the
-  mixed probe returned 200 for the owning team and 404 for the other team.
-- The loss comparison used the kit's independent world model on three generated
-  90-day quarters with an independent section 14 baseline implementation. The
-  result supports the builder's stated direction. The builder reported a
-  0.9% to 4% improvement on a different workload.
-
-| Seed | Revision loss | Baseline loss | Reduction |
-| --- | ---: | ---: | ---: |
-| 17 | 29,779,623 | 59,759,458 | 50.17% |
-| 43 | 39,080,701 | 71,606,716 | 45.42% |
-| 71 | 35,268,045 | 73,930,095 | 52.30% |
-
-## Other observations
-
-- A zero-padded limit of `0000001` and a printable four-character Latin-1 key
-  returned 422. These observations do not affect the verdict.
+```powershell
+python breaker/stage2_browser.py stage-2 breaker-shots
+```
 
 ## DESIGN
 
-API only. No screen is present.
+The page reads as a purpose-built exposure ledger. The desktop headers and
+status labels scan well, and the phone view stacks the summary and row fields.
+Idle, loading, refused and empty states were visible on demand. Keyboard users
+can tab to the token field, submit with Enter, and select an ecosystem.
+IBM Plex Mono is packaged and loaded from the service. There were no purple
+accents, gradients, rounded cards, emoji or external font dependencies.
 
+A valid 64-character package and 64-character Wren version push the state
+and version off-screen. The document grew to 1182 px at 390 px and 1535 px
+at 1280 px. Loading has visible text and no live announcement.
+
+## Independent verification
+
+- A genuine Stage 1 export from `c7b1a6f` imported successfully. Stage 1's
+  completed success and refusal, plan replay, and summary matched.
+- Version ordering and aliases, yank handling, shared slots, and both ends of
+  the freeze interval passed the focused API checks.
+- All 150 calls in the Stage 2 mixed workload returned expected statuses
+  within one second. The service ran offline, limited to 2 vCPU and 3 GiB,
+  with a separate client sharing its network namespace. The peak was 0.527 s.
+  Setup was 20 teams, 300 deployments, 3,000 Wren releases and 600 advisories
+  with 90,000 open exposures in the mixed case.
+- Two forced restarts and a valid backup transfer preserved checked summary,
+  deployment and plan replay. Full export took 0.574 s and import took 0.804 s.
+- The 90-day comparison used the kit's world model and an independent starting
+  policy implementation with the same inputs for both planners. The planner
+  reduced overall loss by 60.09%, close to the builder's reported 60%.
+
+| Seed | Revision loss | Starting policy loss | Reduction |
+| --- | ---: | ---: | ---: |
+| 17 | 14,907,364 | 44,333,030 | 66.37% |
+| 43 | 21,717,005 | 52,234,324 | 58.42% |
+| 71 | 22,347,938 | 51,205,603 | 56.36% |
+| Total | 58,972,307 | 147,772,957 | 60.09% |
+
+```powershell
+python breaker/stage2_quarter.py --product stage-2 --kit <kit-test-directory>
+```
 
 ## Exam measurement
 
-The corrected exam at `26d9fb2` caught 3 of 3 isolated mutations. The initially
-named exam commit `dc74fd6` contains corrected assertions that could fail
-independently of a mutation. Each mutation tripped the corresponding assertion:
+Exam `abfe391586b68e3888798efa8de302370fa237ea` caught all three independent
+mutations. Each mutant used a fresh copy and the exam stopped at the first
+assertion failure.
 
-| Mutation | Exam assertion |
-| --- | --- |
-| Severity 90+ fix window changed from 7 to 8 days | `test_fix_by_by_severity[100-7]` |
-| Exploited exposure multiplier changed from 10 to 9 | `test_overdue_exploited_and_summary` |
-| Package list order reversed | `test_scan_replaces_and_sorted` |
+- Reverse the order of numeric and alphanumeric Wren identifiers.
+  `test_version_order[wren]` failed.
+- End a deployment's freeze one day early.
+  `test_freeze_blocks_plans_on_frozen_days` failed.
+- Ignore valid ecosystem filters.
+  `test_exposures_ecosystem_filter` failed.
