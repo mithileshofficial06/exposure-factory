@@ -1,5 +1,19 @@
 """Verify real frozen service backups across all three migration paths."""
 from stage2_api import CFG, client, ranges, release, scan
+from time import monotonic, sleep
+from urllib.error import URLError
+
+
+def wait_for_health(port):
+    deadline = monotonic() + 60
+    while True:
+        try:
+            client(port)("/health")
+            return
+        except URLError:
+            if monotonic() >= deadline:
+                raise
+            sleep(0.2)
 
 
 def migration(stage, port, ecosystem, *, variant=False, through=None):
@@ -147,9 +161,11 @@ def reopen_after_import(stage, port, ecosystem, reopen_day):
 if __name__ == "__main__":
     import sys
     failed = []
+    wait_for_health(8080)
     for stage, port, ecosystem in ((1, 8081, None), (2, 8082, "wren"), (3, 8083, "wren")):
         if len(sys.argv) > 1 and str(stage) not in sys.argv[1:]:
             continue
+        wait_for_health(port)
         try:
             migration(stage, port, ecosystem)
             migration(stage, port, ecosystem, variant=True)
