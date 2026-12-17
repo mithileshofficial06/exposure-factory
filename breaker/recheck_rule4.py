@@ -21,4 +21,3 @@ expected = {"plan": {"day": 0, "slots": 1, "upgrades": [
 print("actual", status, actual)
 print("expected", 201, expected)
 sys.exit(0 if status == 201 and actual == expected else 1)
-
