@@ -1,80 +1,61 @@
-# Stage 3 independent verdict
+# Stage 3 third repair verdict
 
-**REJECT** revision `533e4ff199c00e3141e7abbefa85e25564c811a8`. Examiner
-reported 156 passing tests at exam revision `8e1f3c3`.
+**REJECT.** Section 2 sets a "per-request timeout 1 s". The first export
+of the largest shared quarter took 1.229 seconds.
 
-## Blocking findings
+Product revision `34759478df9101ebb7b5f2736e8ed3ab65db88bb`.
+Examiner reported 159 passing tests on exam `1e92d47`.
 
-1. Rule 4 says, "A plan's upgrades take fewer than slots slots only when no
-   set of upgrades of one deployment, which rule 3 allows to be added to the
-   plan together, would close an open exposure." Run `stage3_light.py light`.
-   The fixture scans one plain deployment running lib and six clients at
-   1.0.0, publishes a library advisory fixed at 1.1.0, and requests seven slots.
-   The plan returns 201 and no upgrades. Upgrading lib to 1.1.0 and all six
-   clients to 2.0.0 uses exactly seven slots, holds every relevant requirement,
-   and closes the exposure. The planner caps its exhaustive search at 20,000
-   nodes. The fixture has 71 releases and fits the published volume limits.
-2. The historical read contract accepts `as_of` as "an integer from 0 to the
-   highest accepted day." Publish a release on day 10^31 and read
-   `GET /summary`. It records that exact day. Send that same integer as
-   `as_of` to `GET /summary`. This returns 422 validation_failed. The
-   query parser caps the string at 31 digits.
+## Constraint solver
 
-The job's small bundle example passed independent enumeration: with two slots
-there is no feasible closing set and the plan is empty. With three slots,
-the valid plan moves lib to 1.1.0 and both clients to 2.0.0. The larger
-counterexample has a checked constructive witness.
+Separate-container HTTP probes reproduced the prior fixture's catalogue and
+choices. Twelve clients used 13 upgrades in 0.008 s. The previous failure
+with 20 clients used all 21 required upgrades in 0.011 s. At the 30-package
+limit, the 28-client variant used 29 upgrades in 0.012 s. Every returned
+bundle satisfied all relevant requirements, and the scan confirmed closure.
+The small exhaustive oracle separately verified Rules 3 and 4 for 96 cases.
 
-## DESIGN
+The Stage 3 dashboard source has the same hashes as the previously reviewed
+Chromium dashboard. Previous findings and viewport details are recorded
+on `breaker/stage-3`.
 
-The dashboard reads as a purpose-built exposure ledger. IBM Plex Mono loaded
-locally, and the long package and version wrapped at 1280 and 390 px. The
-keyboard controls, visible focus, idle, loading, refusal, empty and filter
-states worked, including a filter change during loading. The rendering has
-no purple, gradients, rounded corners, emoji or stock font substitutions.
+## Reproduction
 
-## Recovery and largest quarter
+The scripts in breaker use a separate HTTP client container sharing the
+offline service's network namespace. The service has 2 vCPU and 3 GiB.
+Run `stage3_recheck.py worst 10 18 26` for the three constrained fixtures and
+`stage3_largest.py run` for the full shared-profile workload. Mount the
+simulator directory at `/kit`. The quality script
+`stage3_quarter.py --kit <kit-test-directory> --product stage-3` uses
+matched input schedules and the independent starting policy.
 
-The supplied world model ran the largest shared profile at seed 43, 180
-days, against an offline Docker service with 2 vCPU and 3 GiB. The HTTP
-client used a separate container sharing the isolated network namespace.
-No requests exceeded their applicable limits in 17,573 audited requests.
-The reset took 4.492 s against its 10 s limit, and all ordinary requests
-met 1 s. The 48,800,544-byte export took 0.912 s and import took 6.337 s.
-The historical hash was unchanged after transfer and SIGKILL:
-`8415118758477ed4fa7e3cdddd5203fbd8edcfd6ba082b4773e9385c4e9d84b8`.
+## Largest quarter and transfer
 
-The smaller fixture's exact history also persisted across restart and a
-backup round trip. It includes a root reaching a cycle over an unmet
-requirement and a later rootless cycle, exploit onset, changed criticality,
-and exposure closure. Genuine frozen Stage 1 and Stage 2 exports preserved
-historical replay and the imported-day floor.
+On the largest shared quarter at seed 43, the service completed 180 days.
+All 17,478 calls inside the quarter simulation and audit met their applicable
+deadlines. The slowest regular request was a scan at 0.932 s. The slowest
+plan was 0.433 s. The loss was 217,885,262, up from 207,338,680 at 61e8d6d
+on the same schedule (5.09%).
 
-## Exam measurement
-
-Exam `8e1f3c3` caught all three mutations in separate disposable copies.
-The failing assertions were `test_via_chains_and_top_level`,
-`test_as_of_exposures_and_summary`, and `test_plan_example_bundle`.
+The first GET /_test/export took 1.229 s for 48,200,353 bytes. The next
+three identical exports took 0.308, 0.256 and 0.160 s. Import returned 204 in
+5.046 s. The first export after import took 0.167 s and matched the original
+bytes. The history checkpoint matched after import and after forced restart:
+`0debf125d8041f578d6c6a27de1335feac99c5a004481bbef72863b1b776ca18`.
 
 ## Plan quality
 
-The supplied world model validated plan rules and reported exposure state
-under each policy. The independent starting policy uses the Stage 3 walk,
-dependency checks, and increasing-size bundle search. It compares matching
-90-day input worlds on seed 43. Simulations use the service pipeline with an
-in-memory journal. The timed HTTP run above uses the durable stack.
+These are matched 90-day inputs from seed 43. Candidate simulations ran on
+3475947. Starting-policy figures are the already measured values from
+d30085e for the identical generated inputs and baseline implementation.
+The candidate used the service pipeline with an in-memory journal. The
+simulator audited each result.
 
-| Profile | Stage 3 loss | Starting-policy loss | Reduction |
-| --- | ---: | ---: | ---: |
-| Standard | 69,369,331 | 205,287,517 | 66.21% |
-| Shared | 74,332,872 | 323,070,121 | 76.99% |
-| Staggered | 68,345,159 | 313,407,135 | 78.19% |
+| Profile | 3475947 loss | Starting-policy loss | Reduction | Loss change vs 61e8d6d |
+| --- | ---: | ---: | ---: | ---: |
+| Standard | 69,474,021 | 205,287,517 | 66.16% | +0.15% |
+| Shared | 76,662,414 | 323,070,121 | 76.27% | +3.13% |
+| Staggered | 68,979,879 | 313,407,135 | 77.99% | +0.93% |
 
-The measured range sits within the builder's reported 63% to 80%.
-
-Run `python breaker/stage3_quarter.py --kit <simulator-directory> --product stage-3`
-with the kit dependencies installed. The large HTTP probe
-`breaker/stage3_largest.py run` uses the same simulator directory mounted at
-`/kit`, with the probe mounted at `/probe` and the client sharing the offline
-service container's network namespace. Use `checkpoint` after restart to
-read the same past days.
+The default quality script can rerun both policies. This recheck used
+`--candidate-only` to compare against the previously measured baselines.

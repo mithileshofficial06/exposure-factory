@@ -98,12 +98,21 @@ def main(args):
         before = checkpoint(http, ops, final_day)
         status, exported, seconds = http.request("GET", "/_test/export")
         assert status == 200
-        print(f"full export bytes={len(exported)} time={seconds:.3f}s", flush=True)
+        print(f"cold export bytes={len(exported)} time={seconds:.3f}s", flush=True)
+        for i in range(3):
+            status, warm, seconds = http.request("GET", "/_test/export")
+            assert status == 200 and warm == exported
+            print(f"warm export {i + 1} time={seconds:.3f}s", flush=True)
+        del warm
         http.reset(quarter["reset"])
         status, raw, seconds = http.request("POST", "/_test/import", exported)
         print(f"full import status={status} time={seconds:.3f}s", flush=True)
         assert status == 204, raw[:400]
         assert checkpoint(http, ops, final_day) == before
+        status, restored, seconds = http.request("GET", "/_test/export")
+        assert status == 200 and restored == exported
+        print(f"cold export after import bytes={len(restored)} time={seconds:.3f}s", flush=True)
+        print(f"deadline breaches={http.breaches[:20]}", flush=True)
     finally:
         http.close()
 
