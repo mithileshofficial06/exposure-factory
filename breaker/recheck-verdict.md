@@ -1,40 +1,41 @@
-# Stage 2 dashboard repair verdict
+# Stage 2 independent recheck verdict
 
-**REJECT** revision `13b438495683449ab01049ea0b79a7fd1b127c45`.
+**ACCEPT** revision `31c85fba7fde4d2dd1337ed53b8deefda18a85ea`.
+The examiner reported 139 passing tests on exam `9ae12ca` with its full-size
+latency limit set to 3 seconds.
 
-The dashboard's ecosystem selector says, "Choosing one shows the matching
-exposures." On a fresh dashboard seeded with one Wren exposure, submit the
-correct ops token. While the loading notice is visible, choose Crane. When the
-initial read finishes, the selector displays Crane but the Wren row is visible
-and the empty notice is hidden. This persisted after the fleet-loaded status
-at both 1280 and 390 px. The reproduction holds the first /summary response
-through the keyboard filter change, then releases it. Changing the filter
-after opening works.
-
-```powershell
-python breaker/stage2_browser.py stage-2 breaker-shots
-```
-
-Both prior blockers passed. Refresh is disabled before Open and shows no fleet
-when activated programmatically before a successful Open. After Open,
-Refresh preserves token and filter. Submitting a team token after opening
-hides the fleet, shows the refusal, and disables Refresh. The day
-9007199254740993 and the due date 9007199254741000 render exactly.
+At both 1280 and 390 px, Chromium showed the selected ecosystem when that
+selection changed during the first Open. A delayed Wren response during
+Refresh could not replace the newer Crane results. Refresh gating, refused
+Open, exact integers, keyboard controls and live status also passed.
 
 ## DESIGN
 
-At 1280 and 390 px, document width matched the viewport and all long-row cells
-fit within their columns. The valid 64-character package and 64-character Wren
-version wrap. Long decimal values wrap across lines while preserving each
-digit. The packaged IBM Plex Mono loaded locally. The ledger keeps its
-distinct desktop columns and stacked phone layout. The surface has no purple,
-gradients, rounded cards, emoji or external font dependencies.
+The ledger retains its distinct desktop and stacked phone layouts. Valid
+64-character values wrapped inside the viewport at both widths. The bundled
+IBM Plex Mono loaded. Idle, loading, refused and empty states displayed
+clearly, and keyboard focus remained visible. The rendering has no purple
+accents, gradients, rounded cards, emoji or stock font substitutions.
 
-Tab reached the token, Enter submitted and the keyboard changed the
-ecosystem. The focus outline remained visible. Idle, loading, refused and
-empty states appeared when expected in normal navigation. Chromium exposed
-the status region and it received both the loading and successful-load text.
+## Timed traffic and recovery
 
-The exact image started offline. This recheck covered the changed dashboard
-and its affected paths. The original load and quality measurements are
-recorded on breaker/stage-2 at d5ef54c.
+All 150 calls across three 50-request mixed batches met the one-second
+deadline with expected statuses. Peaks were 0.450, 0.387 and 0.362 seconds.
+The service ran offline with 2 vCPU and 3 GiB, and the client ran in another
+container sharing its isolated network namespace.
+
+The full export took 0.466 seconds and import took 0.822 seconds. The
+checkpoint matched before and after both forced restarts and backup transfer.
+A read issued immediately after the second Docker start reached the process
+before it began listening. After health returned 200, the same read passed.
+The checkpoint digest was
+`ffdb8ddc87482dd543ddd234e60bfbff3e1d3f6f2d6aef128291afaa2790fe9e`.
+
+Browser reproduction is in `recheck-light.md`. Run the mixed probe with the
+client sharing the offline service network namespace:
+
+```powershell
+docker build --network none --pull=false -t exposure-breaker-s2:31c85fb stage-2
+docker run -d --name exposure-breaker-heavy-31c85fb --network none --cpus 2 --memory 3g exposure-breaker-s2:31c85fb
+Get-Content breaker/stage2_mixed.py | docker run --rm -i --network container:exposure-breaker-heavy-31c85fb exposure-breaker-s2:31c85fb python -u - mixed
+```

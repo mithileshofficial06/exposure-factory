@@ -103,20 +103,49 @@ def run(base, send, browser, width):
     expect(page.get_by_test_id("dashboard-refresh")).to_be_disabled()
     page.reload()
     pending = []
-    page.route("**/summary", lambda route: pending.append(route))
+
+    def hold_first_summary(route):
+        pending.append(route)
+
+    page.route("**/summary", hold_first_summary)
     token.fill("ops")
-    token.press("Enter")
+    with page.expect_request("**/summary"):
+        token.press("Enter")
     expect(page.locator("#loading")).to_be_visible()
     control.focus()
     control.press("End")
     assert control.input_value() == "crane"
-    page.wait_for_timeout(200)
-    for route in pending:
-        route.continue_()
+    expect(day).to_be_hidden()
+    page.wait_for_timeout(100)
+    assert len(pending) == 1
+    page.unroute("**/summary", hold_first_summary)
+    with page.expect_request("**/exposures?limit=50&ecosystem=crane"):
+        pending[0].continue_()
     expect(day).to_have_text("9007199254740993")
-    print(f"{width} filter changed during first Open: selected={control.input_value()}, "
-          f"wren row visible={row.is_visible()}, empty visible={page.locator('#empty').is_visible()}")
+    expect(row).to_be_hidden()
+    expect(page.locator("#empty")).to_be_visible()
+    print(f"{width} filter during first Open: crane selected and only matching results shown")
     page.screenshot(path=shots / f"{width}-filter-during-open.png")
+
+    control.select_option("wren")
+    expect(row).to_be_visible()
+    pending.clear()
+    wren_query = "**/exposures?limit=50&ecosystem=wren"
+    page.route(wren_query, hold_first_summary)
+    with page.expect_request(wren_query):
+        page.get_by_test_id("dashboard-refresh").click()
+    expect(page.locator("#loading")).to_be_visible()
+    control.focus()
+    control.press("End")
+    assert control.input_value() == "crane"
+    expect(page.locator("#empty")).to_be_visible()
+    assert len(pending) == 1
+    with page.expect_response(wren_query):
+        pending[0].continue_()
+    page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+    expect(row).to_be_hidden()
+    expect(page.locator("#empty")).to_be_visible()
+    print(f"{width} filter during Refresh: late wren response did not replace crane")
     page.close()
 
 
