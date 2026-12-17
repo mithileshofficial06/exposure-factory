@@ -71,6 +71,38 @@ def migration(stage, port, ecosystem, *, variant=False, through=None):
         assert live_rows == as_of_rows == before
 
 
+def closed_overlap(stage, port, ecosystem):
+    old, middle, new = client(port), client(8083), client(8080)
+    old("/_test/reset", CFG, want=204)
+    for package, version in (("lib", "1.0.0"), ("lib", "2.0.0"), ("sidecar", "1.0.0")):
+        release(old, ecosystem, package, version, package + version)
+    ranges(old, ecosystem, "lib", "old", "2.0.0")
+    installed = {"package": "lib", "version": "1.0.0"}
+    if ecosystem:
+        installed["ecosystem"] = ecosystem
+    patched = dict(installed, version="2.0.0")
+    sidecar = dict(installed, package="sidecar")
+    scan(old, "d1", [installed], day=1)
+    scan(old, "d1", [installed, sidecar], day=3)
+    old("/plans", {"day": 5, "slots": 0}, "ops", "day-five", 201)
+    middle("/_test/import", old("/_test/export"), want=204)
+    scan(middle, "d1", [patched, sidecar], day=12)
+    new("/_test/import", middle("/_test/export"), want=204)
+    before = new("/exposures?as_of=9", token="ops")["exposures"][0]
+    before_risk = new("/summary?as_of=9", token="ops")["risk"]
+    assert (before["opened_day"], before["fix_by"], before_risk) == (1, 8, 1350)
+    release(new, ecosystem, "clock", "1.0.0", "day-thirteen", day=13)
+    new("/deployments/d1/scans", {"day": 12, "packages": [patched]}, "scan", "sidecar-removed")
+    assert new("/exposures", token="ops")["exposures"] == []
+    as_known = new("/exposures?as_of=9&known=12", token="ops")["exposures"][0]
+    assert as_known == before
+    after = new("/exposures?as_of=9", token="ops")["exposures"][0]
+    after_risk = new("/summary?as_of=9", token="ops")["risk"]
+    actual = (after["opened_day"], after["fix_by"], after_risk)
+    print(f"Closed Stage {stage} through Stage 3: day-9 opening, fix-by and risk={actual}")
+    assert actual == (1, 8, 1350), (stage, actual)
+
+
 if __name__ == "__main__":
     import sys
     failed = []
@@ -90,4 +122,9 @@ if __name__ == "__main__":
             except AssertionError as err:
                 print(f"FAIL nested Stage {stage} through Stage 3", err)
                 failed.append(f"{stage}-through-3")
+            try:
+                closed_overlap(stage, port, ecosystem)
+            except AssertionError as err:
+                print(f"FAIL closed Stage {stage} through Stage 3", err)
+                failed.append(f"{stage}-through-3-closed")
     assert not failed, failed
