@@ -1,74 +1,80 @@
-# Stage 2 independent verdict
+# Stage 3 independent verdict
 
-**REJECT** revision `978fcc2dff4e708fe82f45e6995f600d56cc8fc2`.
+**REJECT** revision `533e4ff199c00e3141e7abbefa85e25564c811a8`. Examiner
+reported 156 passing tests at exam revision `8e1f3c3`.
 
-## Blocking dashboard findings
+## Blocking findings
 
-1. "Before dashboard-open succeeds, no summary-* or exposure-* element is
-   visible." Enter a valid ops token on a fresh dashboard, then press Refresh
-   before using Open ledger. Summary and exposure rows appeared. This is
-   reproducible at 1280 px and 390 px.
-2. "The five fields of GET /summary, each as a plain decimal integer."
-   Submit a valid release with day 9007199254740993. GET /summary reports that
-   exact integer, but the dashboard reports 9007199254740992. The browser
-   reads the JSON day as a JavaScript Number and rounds at this magnitude.
+1. Rule 4 says, "A plan's upgrades take fewer than slots slots only when no
+   set of upgrades of one deployment, which rule 3 allows to be added to the
+   plan together, would close an open exposure." Run `stage3_light.py light`.
+   The fixture scans one plain deployment running lib and six clients at
+   1.0.0, publishes a library advisory fixed at 1.1.0, and requests seven slots.
+   The plan returns 201 and no upgrades. Upgrading lib to 1.1.0 and all six
+   clients to 2.0.0 uses exactly seven slots, holds every relevant requirement,
+   and closes the exposure. The planner caps its exhaustive search at 20,000
+   nodes. The fixture has 71 releases and fits the published volume limits.
+2. The historical read contract accepts `as_of` as "an integer from 0 to the
+   highest accepted day." Publish a release on day 10^31 and read
+   `GET /summary`. It records that exact day. Send that same integer as
+   `as_of` to `GET /summary`. This returns 422 validation_failed. The
+   query parser caps the string at 31 digits.
 
-Run the live Chromium reproduction as follows, with Playwright installed:
-
-```powershell
-python breaker/stage2_browser.py stage-2 breaker-shots
-```
+The job's small bundle example passed independent enumeration: with two slots
+there is no feasible closing set and the plan is empty. With three slots,
+the valid plan moves lib to 1.1.0 and both clients to 2.0.0. The larger
+counterexample has a checked constructive witness.
 
 ## DESIGN
 
-The page reads as a purpose-built exposure ledger. The desktop headers and
-status labels scan well, and the phone view stacks the summary and row fields.
-Idle, loading, refused and empty states were visible on demand. Keyboard users
-can tab to the token field, submit with Enter, and select an ecosystem.
-IBM Plex Mono is packaged and loaded from the service. There were no purple
-accents, gradients, rounded cards, emoji or external font dependencies.
+The dashboard reads as a purpose-built exposure ledger. IBM Plex Mono loaded
+locally, and the long package and version wrapped at 1280 and 390 px. The
+keyboard controls, visible focus, idle, loading, refusal, empty and filter
+states worked, including a filter change during loading. The rendering has
+no purple, gradients, rounded corners, emoji or stock font substitutions.
 
-A valid 64-character package and 64-character Wren version push the state
-and version off-screen. The document grew to 1182 px at 390 px and 1535 px
-at 1280 px. Loading has visible text and no live announcement.
+## Recovery and largest quarter
 
-## Independent verification
+The supplied world model ran the largest shared profile at seed 43, 180
+days, against an offline Docker service with 2 vCPU and 3 GiB. The HTTP
+client used a separate container sharing the isolated network namespace.
+No requests exceeded their applicable limits in 17,573 audited requests.
+The reset took 4.492 s against its 10 s limit, and all ordinary requests
+met 1 s. The 48,800,544-byte export took 0.912 s and import took 6.337 s.
+The historical hash was unchanged after transfer and SIGKILL:
+`8415118758477ed4fa7e3cdddd5203fbd8edcfd6ba082b4773e9385c4e9d84b8`.
 
-- A genuine Stage 1 export from `c7b1a6f` imported successfully. Stage 1's
-  completed success and refusal, plan replay, and summary matched.
-- Version ordering and aliases, yank handling, shared slots, and both ends of
-  the freeze interval passed the focused API checks.
-- All 150 calls in the Stage 2 mixed workload returned expected statuses
-  within one second. The service ran offline, limited to 2 vCPU and 3 GiB,
-  with a separate client sharing its network namespace. The peak was 0.527 s.
-  Setup was 20 teams, 300 deployments, 3,000 Wren releases and 600 advisories
-  with 90,000 open exposures in the mixed case.
-- Two forced restarts and a valid backup transfer preserved checked summary,
-  deployment and plan replay. Full export took 0.574 s and import took 0.804 s.
-- The 90-day comparison used the kit's world model and an independent starting
-  policy implementation with the same inputs for both planners. The planner
-  reduced overall loss by 60.09%, close to the builder's reported 60%.
-
-| Seed | Revision loss | Starting policy loss | Reduction |
-| --- | ---: | ---: | ---: |
-| 17 | 14,907,364 | 44,333,030 | 66.37% |
-| 43 | 21,717,005 | 52,234,324 | 58.42% |
-| 71 | 22,347,938 | 51,205,603 | 56.36% |
-| Total | 58,972,307 | 147,772,957 | 60.09% |
-
-```powershell
-python breaker/stage2_quarter.py --product stage-2 --kit <kit-test-directory>
-```
+The smaller fixture's exact history also persisted across restart and a
+backup round trip. It includes a root reaching a cycle over an unmet
+requirement and a later rootless cycle, exploit onset, changed criticality,
+and exposure closure. Genuine frozen Stage 1 and Stage 2 exports preserved
+historical replay and the imported-day floor.
 
 ## Exam measurement
 
-Exam `abfe391586b68e3888798efa8de302370fa237ea` caught all three independent
-mutations. Each mutant used a fresh copy and the exam stopped at the first
-assertion failure.
+Exam `8e1f3c3` caught all three mutations in separate disposable copies.
+The failing assertions were `test_via_chains_and_top_level`,
+`test_as_of_exposures_and_summary`, and `test_plan_example_bundle`.
 
-- Reverse the order of numeric and alphanumeric Wren identifiers.
-  `test_version_order[wren]` failed.
-- End a deployment's freeze one day early.
-  `test_freeze_blocks_plans_on_frozen_days` failed.
-- Ignore valid ecosystem filters.
-  `test_exposures_ecosystem_filter` failed.
+## Plan quality
+
+The supplied world model validated plan rules and reported exposure state
+under each policy. The independent starting policy uses the Stage 3 walk,
+dependency checks, and increasing-size bundle search. It compares matching
+90-day input worlds on seed 43. Simulations use the service pipeline with an
+in-memory journal. The timed HTTP run above uses the durable stack.
+
+| Profile | Stage 3 loss | Starting-policy loss | Reduction |
+| --- | ---: | ---: | ---: |
+| Standard | 69,369,331 | 205,287,517 | 66.21% |
+| Shared | 74,332,872 | 323,070,121 | 76.99% |
+| Staggered | 68,345,159 | 313,407,135 | 78.19% |
+
+The measured range sits within the builder's reported 63% to 80%.
+
+Run `python breaker/stage3_quarter.py --kit <simulator-directory> --product stage-3`
+with the kit dependencies installed. The large HTTP probe
+`breaker/stage3_largest.py run` uses the same simulator directory mounted at
+`/kit`, with the probe mounted at `/probe` and the client sharing the offline
+service container's network namespace. Use `checkpoint` after restart to
+read the same past days.

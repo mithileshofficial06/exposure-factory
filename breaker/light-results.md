@@ -1,28 +1,34 @@
-# Stage 1 light probe results
+# Stage 3 light results
 
-Revision `1e686ba0c7b54f0370cb51d40eff96821c9b9108`. Sealed exam `dc74fd6`.
-The exact image built with cached dependencies and no build network. It reached
-health with container networking disabled. The encoded deployment ID
-`ops%3Ablue%2E1` resolved to `ops:blue.1`.
+Reviewed revision 533e4ff199c00e3141e7abbefa85e25564c811a8 in an offline container.
 
-- Section 4 says, "An invalid body is `422 validation_failed` and changes nothing."
-  Submit a reset with one deployment whose `team_id` is an empty array. The server
-  closed the connection without a response. The previous deployment remained readable.
-- Section 13 says, "An import of a document the service did not produce is
-  `422 validation_failed` and changes nothing." Export a deployment with a recorded
-  package, replace the export's `scans` array with `[]`, then import it. The server
-  returned 204. The deployment's package list became empty.
-- Section 13 says, "`GET /_test/export` returns a JSON document". On a fresh
-  container, call it immediately after the first healthy response. The server
-  closed the connection. Export after reset returned 200.
-- Input observations: `limit=0000001` and the four-character Latin-1 request key
-  `caf\u00e9` each returned 422.
+- "A plan's upgrades take fewer than slots slots only when no set of upgrades
+  of one deployment, which rule 3 allows to be added to the plan together,
+  would close an open exposure." One plain deployment runs a library and six
+  clients. Seed the releases from larger_bundle in stage3_light.py and give it
+  seven slots. The plan is empty. The library at 1.1.0 and all six clients at
+  2.0.0 use seven slots, satisfy every relevant requirement, and close the
+  open library exposure. The dependency search is capped at 20,000 nodes.
+- "GET /exposures and GET /summary accept an as_of query parameter: a day, an
+  integer from 0 to the highest accepted day." Accept a release at day 10^31.
+  GET /summary shows that exact day. GET /summary?as_of=<that same day> returns
+  422 validation_failed. The route caps the query at 31 digits.
+- The job example passed independent enumeration. Two slots gave an empty plan
+  and no valid closing set fits. Three slots gave lib at 1.1.0 and both clients
+  at 2.0.0.
+- Historical reads matched six hand-calculated checkpoints, including a cycle
+  reached by a root with an unsatisfied requirement and the same cycle after
+  the root was removed. Exposure age, exploit flag, risk and last scan matched
+  the written history. Checkpoint digest:
+  7bf892ad0b00aaa7e5b2d06688f416b57331e47f011a9632a541d944ae7e086c.
 
 ## DESIGN
 
-Only the HTTP API is required. The revision has no screen to review.
+The dashboard reads as an exposure ledger. In live Chromium at 1280 and 390
+pixels, valid long rows wrapped without cut-off. IBM Plex Mono loaded from
+the service. Tab, Enter, filter selection, idle, loading, refused and empty
+states, exact day rendering, and in-flight filter changes passed. No purple,
+gradients, rounded corners, emoji or stock-font substitutions were visible.
 
-The lead gated timed, mixed-load and restart checks on the examiner's completion
-report. The quarter comparison and exam mutation score remain unmeasured. This
-note records the light probes and does not issue a stage verdict.
-
+Largest-quarter latency, history recovery, plan quality and exam mutations
+await examiner completion.
