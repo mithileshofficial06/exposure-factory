@@ -1,41 +1,13 @@
-# Stage 1 independent review
+# Independent Stage 4 checks
 
-The HTTP probes use the exact Stage 1 image, with networking disabled and Docker
-limits of 2 CPUs and 3 GiB. Run the light probe against a fresh container to include
-the pre-reset export case.
+Product revision `783c58e4aa22da1356ae80f5bc3034d2a7047da8`. Run the probes from this branch against that revision.
 
-```powershell
-docker build --network none --pull=false -t exposure-breaker-s1:1e686ba stage-1
-docker run -d --name exposure-breaker-s1 --network none --cpus 2 --memory 3g exposure-breaker-s1:1e686ba
-Get-Content breaker/probe_stage1.py | docker exec -i exposure-breaker-s1 python - light
-Get-Content breaker/probe_stage1.py | docker run --rm -i --network container:exposure-breaker-s1 exposure-breaker-s1:1e686ba python -u - mixed
-Get-Content breaker/probe_stage1.py | docker exec -i exposure-breaker-s1 python - checkpoint
-docker kill -s KILL exposure-breaker-s1
-docker start exposure-breaker-s1
-Get-Content breaker/probe_stage1.py | docker exec -i exposure-breaker-s1 python - checkpoint
-Get-Content breaker/probe_stage1.py | docker exec -i exposure-breaker-s1 python - roundtrip
-docker kill -s KILL exposure-breaker-s1
-docker start exposure-breaker-s1
-Get-Content breaker/probe_stage1.py | docker exec -i exposure-breaker-s1 python - checkpoint
-docker rm -f -v exposure-breaker-s1
-docker image rm exposure-breaker-s1:1e686ba
-```
+`stage4_light.py` uses an offline service on port 8080. It checks the 14-day scan boundary, same-day reopening, late exploitation, the historical cutoff established by a plan, severity-based deadlines, inclusive acceptances and advisory withdrawal.
 
-For the quarter comparison, pass the challenge kit directory containing
-`world_1.py`. The same generated quarter is replayed through the submitted
-planner and an independent implementation of section 14. The in-process comparison
-measures loss and excludes HTTP transport time. The mixed probe separately
-measures latency over HTTP.
+`stage4_legacy.py` also needs the frozen Stage 1, 2 and 3 apps on ports 8081, 8082 and 8083. It takes a real backup from each API and verifies replay and history. After a Stage 1 or 2 import, a late scan that only removes an unrelated sidecar changes the exposure history. The vulnerable library runs continuously from day 1, but both the live and day-5 views move the opening to day 3 and the deadline from day 8 to day 10. Stage 3 keeps the original opening and deadline.
 
-```powershell
-python breaker/probe_stage1.py quarter --kit <kit-test-directory> --product stage-1
-```
+`stage2_browser.py <stage-4-folder> <screenshot-folder>` uses local Playwright Chromium and checks the live dashboard at 1280 and 390 px. Use an existing screenshot folder.
 
-The mutation runner takes the product folder and a checkout of exam commit
-`26d9fb2`. It writes each mutation into a separate disposable copy and runs the
-sealed exam against that copy until the first failure.
+`stage4_largest.py run` is the separate-container client. Mount the supplied simulator folder at `/kit` and this folder at `/probe`. Use the service container's network namespace. After the run, restart the service with SIGKILL and run `stage4_largest.py checkpoint` from the client again to compare hashes.
 
-```powershell
-python breaker/measure_exam.py stage-1 <exam-worktree>
-```
-
+`stage4_quarter.py --kit <simulator-folder> --product <stage-4-folder>` compares the planner against the starting policy independently of the product planner.
