@@ -2,7 +2,7 @@
 
 Entry for **Starfield x BAND: Dark Factory** (December 2026), track **exposure**.
 
-- Team: Mithilesh K S (solo)
+- Team: Mithilesh K S and Nixon Immanuel Motha
 - Factory: five coding-agent seats in one Band Desktop room (Lead, Builder, Examiner, Breaker, Analyst) on three harnesses: Claude Code, Codex and OpenCode
 - Result: all four stages built and closed in one run, with no code written by hand. Each stage folder ends its isolated check with "claimed stage: N"
 
@@ -20,7 +20,7 @@ Entry for **Starfield x BAND: Dark Factory** (December 2026), track **exposure**
 | [breaker/](breaker/) | The Breaker's probes and its written verdicts |
 | [LESSONS.md](LESSONS.md) | Lessons the Lead recorded during the run and passed on in later handoffs |
 
-The git history is the seats' own work, pushed unchanged. Each seat committed under its own name (builder, examiner, breaker, lead). The only commit made by a person is the last one, which adds these submission files.
+The git history is the seats' own work, pushed unchanged. Each seat committed under its own name (builder, examiner, breaker, lead). The only commits made by a person are the last ones, which add and update these submission files.
 
 ## Stage results
 
